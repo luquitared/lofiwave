@@ -3,7 +3,7 @@ import { join, dirname, basename } from "node:path";
 import { readdirSync, existsSync, statSync } from "node:fs";
 import { hostname, homedir } from "node:os";
 import { config } from "./config";
-import { db, now, hydrate, type ProcessTypeRow, type WorkflowRow, type RunRow, type SessionRow, type ApiKeyRow, type TargetRow, type ConfigRow } from "./db";
+import { db, now, hydrate, setSetting, type ProcessTypeRow, type WorkflowRow, type RunRow, type SessionRow, type ApiKeyRow, type TargetRow, type ConfigRow } from "./db";
 import { getTarget, parseTargetConfig, checkTarget, TargetError, TARGET_KINDS } from "./targets";
 import { parseConfig, configOut, rowToConfig, dockerStatus, ConfigError } from "./configs";
 import { listOsProcesses, cwdOf, killTree, type OsProcess } from "./procs";
@@ -12,6 +12,7 @@ import { transcriptMark, recordMessage, messageStatus, runMessages, waitForReply
 import { describeSession, sessionForPid, locateSession, transcriptMessages, codexThreadNear, type SessionInfo } from "./agents";
 import { startScheduler, refreshNextRun, runWorkflow, computeNext } from "./scheduler";
 import { validateCron } from "./cron";
+import { terminalPreference } from "./terminal";
 import { renderDocs, apiIndex } from "./docs";
 import { ttyFor, ttySocket, type TtyData } from "./tty";
 import { chatFor, chatSocket, chatEarlier, chatBlob, chatSubagent, chatCwd, chatItems, type ChatData } from "./chat";
@@ -234,6 +235,23 @@ route("GET", "/api/docs", (req) =>
   new Response(renderDocs(baseUrl(req), true), { headers: { "content-type": "text/markdown; charset=utf-8", "access-control-allow-origin": "*" } }));
 
 route("GET", "/api/health", () => json({ ok: true, uptime_ms: now() - startedAt }));
+
+// ---- settings (Settings tab): machine-wide choices kept in the database
+const settingsOut = () => {
+  const t = terminalPreference();
+  return { open_terminal: t.value, open_terminal_from: t.from };
+};
+route("GET", "/api/settings", () => json(settingsOut()));
+route("PUT", "/api/settings", async (req) => {
+  const b = await body(req);
+  if (b.open_terminal !== undefined) {
+    // null or "" goes back to the default ($OPEN_TERMINAL, else headless)
+    const v = b.open_terminal === null ? "" : str(b.open_terminal, "open_terminal").trim().toLowerCase();
+    if (v && !/^[a-z0-9 ._-]{1,40}$/.test(v)) throw new ApiError(400, "open_terminal: none, auto, or a terminal's name (iterm, terminal, kitty, …)");
+    setSetting("open_terminal", v || null);
+  }
+  return json(settingsOut());
+});
 
 route("GET", "/api/system", async () => {
   const addresses: Record<string, string[]> = {};
