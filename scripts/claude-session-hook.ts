@@ -20,10 +20,19 @@ const payload = ending
 
 try {
   const res = await fetch(url, { method: ending ? "PUT" : "POST", headers, body: JSON.stringify(payload), signal: AbortSignal.timeout(3000) });
-  // A SessionEnd for a session the console never saw (e.g. console restarted): register it late instead of dropping it.
-  if (ending && res.status === 404) {
+  // A SessionEnd for a session the console never saw (e.g. console restarted): register it late instead of dropping it,
+  // but only when the run has no session yet. Claude also ends sessions it never started or wrote a transcript for, a few
+  // seconds into a run; registered, one of those became the run's newest session, and "Turn back on" resumed it and failed.
+  if (ending && res.status === 404 && await runHasNoSession()) {
     await fetch(`${base}/api/runs/${runId}/sessions`, { method: "POST", headers, body: JSON.stringify({ session_id: sessionId, cwd: input.cwd ?? "", transcript_path: input.transcript_path ?? "" }), signal: AbortSignal.timeout(3000) });
     await fetch(url, { method: "PUT", headers, body: JSON.stringify(payload), signal: AbortSignal.timeout(3000) });
   }
 } catch { /* console down or unreachable: the session still runs; nothing to do */ }
 process.exit(0);
+
+async function runHasNoSession(): Promise<boolean> {
+  const res = await fetch(`${base}/api/runs/${runId}/sessions`, { headers, signal: AbortSignal.timeout(3000) });
+  if (!res.ok) return false;
+  const list = await res.json();
+  return Array.isArray(list) && list.length === 0;
+}
