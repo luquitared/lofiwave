@@ -164,6 +164,17 @@ function getWorkflow(id: number): WorkflowRow {
 /** `drivable`: this process is an interactive run of ours, so the console already has a terminal on it. */
 type ConsoleProcess = OsProcess & { type: string | null; run_id: number | null; managed: boolean; child: boolean; drivable: boolean; parent_cmd: string; workflow_name: string | null; session: SessionInfo | null };
 
+/**
+ * The folders agents were running in at the last process scan. The path picker uses these rather than scanning itself:
+ * a scan (ps, then lsof for each agent on a Mac) takes about half a second, and the console's poll does one anyway.
+ */
+let procCwds: { at: number; cwds: string[] } = { at: 0, cwds: [] };
+let procScan: Promise<unknown> | null = null;
+function recentProcessCwds(): string[] {
+  if (Date.now() - procCwds.at > 30_000 && !procScan) procScan = listConsoleProcesses().catch(() => {}).finally(() => { procScan = null; });
+  return procCwds.cwds;
+}
+
 async function listConsoleProcesses(filterType?: string, filterKind?: string): Promise<ConsoleProcess[]> {
   const allTypes = db.query<ProcessTypeRow, []>("SELECT * FROM process_types").all();
   const kindOf = new Map(allTypes.map((t) => [t.name, t.kind]));
@@ -215,6 +226,7 @@ async function listConsoleProcesses(filterType?: string, filterKind?: string): P
       if (t) p.session = describeSession("codex", t.id, { cwd: t.cwd, transcript_path: t.rollout_path });
     }
   }));
+  if (!filterType) procCwds = { at: Date.now(), cwds: out.map((p) => p.cwd).filter(Boolean) as string[] };
   out.sort((a, b) => (b.elapsedSec ?? 0) - (a.elapsedSec ?? 0));
   return out;
 }
@@ -400,7 +412,7 @@ route("GET", "/api/paths", async (_r, _p, url) => {
   if (!dirsOnly) {
     for (const r of db.query<{ cwd: string; t: number }, []>("SELECT cwd, MAX(started_at) t FROM runs GROUP BY cwd ORDER BY t DESC LIMIT 200").all()) add(r.cwd, "run", r.t);
     for (const w of db.query<{ cwd: string; t: number }, []>("SELECT cwd, COALESCE(last_run_at, updated_at) t FROM workflows").all()) add(w.cwd, "workflow", w.t);
-    for (const p of await listConsoleProcesses()) add(p.cwd, "process", 0);
+    for (const cwd of recentProcessCwds()) add(cwd, "process", 0);
   }
   const needle = expand(q).toLowerCase();
   let known = [...seen.values()].filter((e) => !needle || e.path.toLowerCase().includes(needle) || fuzzy(needle, e.path.toLowerCase()));
