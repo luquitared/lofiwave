@@ -156,6 +156,12 @@
       </table>
     </div>
     <div class="card">
+      <h2>Terminal window</h2>
+      <p class="muted">When a session starts on this machine, it runs in tmux. Choose whether it also opens a terminal window on this machine's screen. You can watch and type in every session from the browser either way, or attach with <code>tmux attach -t ac-&lt;run&gt;</code>.</p>
+      <div class="themes" id="terminal-picker" role="radiogroup" aria-label="Terminal window"></div>
+      <p class="muted" id="terminal-note" hidden></p>
+    </div>
+    <div class="card">
       <h2>This machine</h2>
       <p class="muted">Where lofiwave is running, and the addresses it can be reached at.</p>
       <dl class="machine-info" id="machine-info"></dl>

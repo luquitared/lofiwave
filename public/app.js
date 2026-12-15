@@ -1121,11 +1121,29 @@ kf.addEventListener("submit", async (e) => {
 function renderSettings() {
   loadTargets();
   loadConfigs();
+  loadTerminalSetting();
   const pref = themePref();
   $("#theme-picker").replaceChildren(...THEMES.map((t) => h("button", { class: "theme", role: "radio", "aria-checked": String(pref === t.id), onclick: () => { try { localStorage.setItem("ac_theme", t.id); } catch {} applyTheme(t.id); renderSettings(); } },
     h("span", { class: "theme-swatch", "aria-hidden": "true" }, ...t.swatch.map((c) => h("span", { style: `background:${c}` }))),
     h("span", { class: "theme-name" }, t.name, h("small", {}, t.note)),
   )));
+}
+
+/** Settings → Terminal window: headless (the default) or a window on this machine's screen for each new session. */
+const TERMINAL_MODES = [
+  { id: "none", name: "Headless", note: "No window. Sessions run in tmux and show up here." },
+  { id: "auto", name: "Open a window", note: "Each new session also opens in iTerm or Terminal (on Linux, the first terminal app found)." },
+];
+const loadTerminalSetting = guard(async () => drawTerminalSetting(await get("/settings")));
+function drawTerminalSetting(s) {
+  const cur = s.open_terminal === "none" ? "none" : "auto";
+  $("#terminal-picker").replaceChildren(...TERMINAL_MODES.map((m) => h("button", { class: "theme", role: "radio", "aria-checked": String(cur === m.id),
+    onclick: guard(async () => { if (m.id !== s.open_terminal) { drawTerminalSetting(await put("/settings", { open_terminal: m.id })); toast(m.id === "none" ? "new sessions start headless" : "new sessions open a terminal window", true); } }) },
+    h("span", { class: "theme-name" }, m.name, h("small", {}, m.note)),
+  )));
+  const note = $("#terminal-note");
+  note.hidden = !(s.open_terminal_from === "env" || !["none", "auto"].includes(s.open_terminal));
+  note.textContent = s.open_terminal_from === "env" ? `Set by OPEN_TERMINAL=${s.open_terminal} in lofiwave's environment until you pick one here.` : `Opens in ${s.open_terminal}.`;
 }
 
 // ---------------------------------------------------------------- runs

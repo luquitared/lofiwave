@@ -5,9 +5,19 @@
  * just another client attached to it, and closing it leaves the run alone.
  */
 import { existsSync } from "node:fs";
+import { getSetting } from "./db";
 
-/** `auto` (default) picks the first terminal that is installed; `none`/`off` disables the window; anything else names one (e.g. `iterm`, `kitty`). */
-const preference = (process.env.OPEN_TERMINAL ?? process.env.AGENT_CONSOLE_TERMINAL ?? "auto").trim().toLowerCase();
+/**
+ * Which window an interactive run gets: `none` keeps it headless (only tmux, watched from the browser); `auto` picks
+ * the first terminal that is installed; anything else names one (e.g. `iterm`, `kitty`). Settings → Terminal window
+ * wins, then $OPEN_TERMINAL, then headless: a window popping up for every session started from a phone is a surprise.
+ */
+export function terminalPreference(): { value: string; from: "settings" | "env" | "default" } {
+  const saved = getSetting("open_terminal");
+  if (saved) return { value: saved, from: "settings" };
+  const env = (process.env.OPEN_TERMINAL ?? process.env.AGENT_CONSOLE_TERMINAL ?? "").trim().toLowerCase();
+  return env ? { value: env, from: "env" } : { value: "none", from: "default" };
+}
 
 export type TerminalResult = { opened: boolean; app: string; error?: string };
 
@@ -193,7 +203,7 @@ function openLinux(argvCmd: string[], shellCmd: string, want: string): TerminalR
 
 /** Attach a desktop terminal window to tmux `target` (an exact one: see tmuxTarget). Never throws: a missing terminal is reported, not fatal. */
 export async function openTerminalForTmux(target: string, opts: { terminal?: string } = {}): Promise<TerminalResult> {
-  const want = (opts.terminal || preference).trim().toLowerCase() || "auto";
+  const want = (opts.terminal || terminalPreference().value).trim().toLowerCase() || "none";
   if (want === "none" || want === "off" || want === "false" || want === "0") return { opened: false, app: "", error: "" };
   const tmuxBin = Bun.which("tmux") ?? "tmux";
   // ignore-size: the window doesn't size the session while a browser viewer is attached. Without it, every focus

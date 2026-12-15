@@ -85,7 +85,7 @@ export type StartOptions = {
   interactive?: boolean;
   /** Reopen this recorded session (uses the type's `resume_args`; implies interactive). */
   resumeSession?: string;
-  /** Desktop terminal to attach to an interactive run: a name ("iterm", "kitty", ...), "auto", or "none". Defaults to $OPEN_TERMINAL. */
+  /** Desktop terminal to attach to an interactive run: a name ("iterm", "kitty", ...), "auto", or "none". Defaults to Settings → Terminal window (headless). */
   terminal?: string;
   /**
    * Interactive claude runs: true ends the run once the agent has finished its work and sat idle (config.idleStopSec);

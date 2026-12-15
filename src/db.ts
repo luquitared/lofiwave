@@ -131,6 +131,11 @@ CREATE TABLE IF NOT EXISTS targets (
 );
 -- Run configs (src/configs.ts): custom instructions, an env of secrets, optional Docker settings; attached to a run
 -- or a workflow by name. env is a JSON object (its values are never listed in full); docker is JSON or ''.
+-- Machine-wide settings changed from the UI (Settings), one value per key. See getSetting.
+CREATE TABLE IF NOT EXISTS settings (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS configs (
   id           INTEGER PRIMARY KEY,
   name         TEXT NOT NULL UNIQUE,
@@ -247,6 +252,15 @@ db.exec("UPDATE process_types SET kind = 'agent' WHERE builtin = 1 AND kind = 'a
 db.exec("CREATE INDEX IF NOT EXISTS runs_group_idx ON runs(json_extract(meta, '$.group'))");
 
 export const now = () => Date.now();
+
+/** A setting saved from Settings, or null when it was never set. */
+export function getSetting(key: string): string | null {
+  return db.query<{ value: string }, [string]>("SELECT value FROM settings WHERE key = ?").get(key)?.value ?? null;
+}
+export function setSetting(key: string, value: string | null): void {
+  if (value === null) db.prepare("DELETE FROM settings WHERE key = ?").run(key);
+  else db.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
+}
 
 export type ProcessTypeRow = {
   id: number; name: string; description: string; command: string; args: string; env: string;
