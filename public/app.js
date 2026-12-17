@@ -205,6 +205,17 @@ function syncPathShow(input) {
   // and when the field isn't being typed in, scroll it to the end, where the folder's name is
   if (document.activeElement !== input) input.scrollLeft = input.scrollWidth;
 }
+/**
+ * The recent folders (no query), kept here: the start dialog prefills from them and the picker opens on them, so
+ * they show at once and refresh behind the list. Fetched again after 15s, or when `fresh` asks.
+ */
+let recentPaths = null, recentPathsAt = 0, recentPathsReq = null;
+function loadRecentPaths(fresh = false) {
+  if (!fresh && recentPaths && Date.now() - recentPathsAt < 15_000) return Promise.resolve(recentPaths);
+  return recentPathsReq ||= get("/paths?limit=100")
+    .then((r) => { recentPaths = r; recentPathsAt = Date.now(); return r; })
+    .finally(() => { recentPathsReq = null; });
+}
 function attachPathPicker(input) {
   const wrap = input.parentElement;
   let menu = null, items = [], active = -1, timer = null, lastQ = null, closed = true;
@@ -224,7 +235,15 @@ function attachPathPicker(input) {
     if (!force && q === lastQ && menu) return;
     lastQ = q;
     try {
+      if (!q) {
+        // the recent list: show what we have now, then again if the refresh changed it
+        if (recentPaths) render(recentPaths.paths.slice(0, 25));
+        const was = recentPaths, { paths } = await loadRecentPaths();
+        if (recentPaths !== was && document.activeElement === input && input.value.trim() === "") render(paths.slice(0, 25));
+        return;
+      }
       const { paths } = await get(`/paths?q=${encodeURIComponent(q)}&limit=25`);
+      if (input.value.trim() !== q) return; // typed on since
       if (document.activeElement === input) render(paths);
     } catch (e) { /* keep the field usable */ }
   };
@@ -250,6 +269,7 @@ function attachPathPicker(input) {
   });
 }
 $$("input[data-pathpicker]").forEach(attachPathPicker);
+loadRecentPaths().catch(() => {}); // so the first New session opens on them
 
 // ---------------------------------------------------------------- folder browser (the 📁 beside a path field)
 // Typing paths is slow on a phone: this sheet lists recent folders to tap, or walks the disk one folder at a time.
@@ -271,7 +291,7 @@ async function loadDirs() {
   $("#dir-list").replaceChildren(h("div", { class: "pp-empty" }, "Loading…"));
   try {
     if (dirView === "recent") {
-      const { paths, home } = await get("/paths?limit=100");
+      const { paths, home } = await loadRecentPaths();
       dirHome = home || dirHome;
       // ~/x and ~/x/ are the same folder: keep the first (most recent)
       const seen = new Set();
@@ -650,7 +670,7 @@ function openStartDialog({ kind, type } = {}) {
   // On a phone, focusing a field pops the keyboard over the form: leave it until a field is tapped.
   if (!matchMedia("(pointer: coarse)").matches) (sf.cwd.value ? sf.prompt : sf.cwd).focus();
   // Prefill the folder with the one most recently used, so a test start is a single click.
-  if (!sf.cwd.value) get("/paths?limit=1").then(({ paths }) => { if (dlg.open && !sf.cwd.value && paths?.[0]) { sf.cwd.value = paths[0].path; syncPathShow(sf.cwd); } }).catch(() => {});
+  if (!sf.cwd.value) loadRecentPaths().then(({ paths }) => { if (dlg.open && !sf.cwd.value && paths?.[0]) { sf.cwd.value = paths[0].path; syncPathShow(sf.cwd); } }).catch(() => {});
 }
 /** Agents always start interactive (when tmux is here, or in a sandbox); apps run headless. The server applies the same default. */
 const startsInteractive = (t) => t?.kind === "agent" && (Boolean(sf.target.value) || Boolean(systemInfo?.tmux));
@@ -1424,7 +1444,7 @@ function selectEndedRun(run) {
   drawerPicked();
   if (activeTab !== "console") { endedRun = run; railSig = paneSig = ""; return switchTab("console"); }
   if (run.id === endedRun?.id) return;
-  endedRun = run; railSig = "";
+  endedRun = run; // the rail only moves the highlight (patchRail), so it stays where it was scrolled to
   syncConsoleHash(); renderRail(); renderPane();
 }
 
@@ -1522,7 +1542,7 @@ function pinGroups(runs, rest, item) {
 
 function renderRail() {
   const { live, headless, adoptable, ended } = consoleData;
-  const sig = JSON.stringify([consoleView, live.map((r) => [r.id, runLabel(r), r.pinned_at]), headless.map((r) => [r.id, runLabel(r)]), adoptable.map((p) => [p.pid, p.session?.session_id || "", p.session?.web_url || "", p.live_run]), ended.map((r) => [r.id, runLabel(r), r.pinned_at]), endedRun?.id]);
+  const sig = JSON.stringify([consoleView, live.map((r) => [r.id, runLabel(r), r.pinned_at]), headless.map((r) => [r.id, runLabel(r)]), adoptable.map((p) => [p.pid, p.session?.session_id || "", p.session?.web_url || "", p.live_run]), ended.map((r) => [r.id, runLabel(r), r.pinned_at])]);
   if (sig === railSig) return patchRail();
   railSig = sig;
   if (consoleView === "ended") return fillRail(endedRail());
@@ -1585,7 +1605,7 @@ function fillRail(items) {
 function endedRail() {
   const { ended } = consoleData;
   if (!ended.length) return [h("div", { class: "rail-head" }, h("span", {}, "Nothing ended yet"))];
-  return pinGroups(ended, "Ended", (r) => pinnable(r, h("button", { class: `rail-item tile ${endedRun?.id === r.id ? "active" : ""}`, "aria-current": endedRun?.id === r.id ? "true" : "false", onclick: () => selectEndedRun(r) },
+  return pinGroups(ended, "Ended", (r) => pinnable(r, h("button", { class: `rail-item tile ${endedRun?.id === r.id ? "active" : ""}`, "data-ended": r.id, "aria-current": endedRun?.id === r.id ? "true" : "false", onclick: () => selectEndedRun(r) },
     h("div", { class: "tile-act" }, h("span", { class: "dot" }), h("span", {}, r.status && r.status !== "success" ? r.status : "ended")),
     h("div", { class: "rail-title" }, runLabel(r)),
     h("div", { class: "rail-sub" }, r.workflow_name ? h("span", { class: "wf-tag" }, `⌁ ${r.workflow_name}`) : "", groupTag(r), `${r.type_name} · ${shortCwd(r.cwd)}${byWho(r)}`),
@@ -1710,6 +1730,11 @@ const meter = (r) => h("span", { class: "meter", "aria-hidden": "true" }, ...met
 
 /** Keep the live bits fresh (working/idle, uptime, meter) without touching the DOM structure. */
 function patchRail() {
+  for (const el of $$("#session-rail [data-ended]")) {
+    const selected = String(endedRun?.id) === el.dataset.ended;
+    el.classList.toggle("active", selected);
+    el.setAttribute("aria-current", selected ? "true" : "false");
+  }
   for (const r of consoleData.live) {
     const el = $(`#session-rail [data-run="${r.id}"]`);
     if (!el) continue;
