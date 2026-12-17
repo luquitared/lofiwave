@@ -5,11 +5,13 @@
  */
 import { keysCommand, KEYS_HELP } from "./lw-keys";
 import { watchCommand, WATCH_HELP } from "./lw-watch";
+import { presetsCommand, restartCommand, PRESETS_HELP } from "./lw-presets";
 
 const HELP = `lw: lofiwave from the command line
 
 ${KEYS_HELP}
-${WATCH_HELP}`;
+${WATCH_HELP}
+${PRESETS_HELP}`;
 
 const [cmd, ...rest] = process.argv.slice(2);
 switch (cmd) {
@@ -21,6 +23,12 @@ switch (cmd) {
     break;
   case "watch": case "watches":
     await watchCommand(rest);
+    break;
+  case "presets": case "preset":
+    await presetsCommand(rest);
+    break;
+  case "restart":
+    await restartCommand(rest);
     break;
   default:
     console.error(`lw: unknown command "${cmd}" (lw help)`);
