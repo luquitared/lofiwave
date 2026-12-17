@@ -150,15 +150,17 @@ CREATE TABLE IF NOT EXISTS presets (
   created_at  INTEGER NOT NULL,
   updated_at  INTEGER NOT NULL
 );
--- Machine settings changed from the UI or \`lw\` (default_presets, default_view), over their env defaults.
+-- Machine settings changed from the UI or \`lw\` (src/settings.ts), over their env defaults: one value per key.
 CREATE TABLE IF NOT EXISTS settings (
   key        TEXT PRIMARY KEY,
   value      TEXT NOT NULL,
-  updated_at INTEGER NOT NULL
+  updated_at INTEGER NOT NULL DEFAULT 0
 );
 `);
 
 // ---- migrations for columns added after the first release
+// An unmerged branch made `settings` with just key and value on machines that ran it.
+if (!db.query<{ name: string }, []>("PRAGMA table_info(settings)").all().some((c) => c.name === "updated_at")) db.exec("ALTER TABLE settings ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0");
 const typeCols = new Set(db.query<{ name: string }, []>("PRAGMA table_info(process_types)").all().map((c) => c.name));
 if (!typeCols.has("kind")) db.exec("ALTER TABLE process_types ADD COLUMN kind TEXT NOT NULL DEFAULT 'app'");
 if (!typeCols.has("default_cwd")) db.exec("ALTER TABLE process_types ADD COLUMN default_cwd TEXT NOT NULL DEFAULT ''");

@@ -6,7 +6,7 @@ import { config } from "./config";
 import { db, now, hydrate, type ProcessTypeRow, type WorkflowRow, type RunRow, type SessionRow, type ApiKeyRow, type TargetRow, type ConfigRow } from "./db";
 import { getTarget, parseTargetConfig, checkTarget, TargetError, TARGET_KINDS } from "./targets";
 import { parseConfig, configOut, rowToConfig, dockerStatus, ConfigError } from "./configs";
-import { listPresets, getPreset, savePreset, deletePreset, presetNames, defaultPresets, defaultView, remoteControlDefault, presetInstructions, setSetting, PresetError } from "./presets";
+import { listPresets, getPreset, savePreset, deletePreset, presetNames, defaultPresets, defaultView, remoteControlDefault, presetInstructions, PresetError } from "./presets";
 import { listOsProcesses, cwdOf, killTree, type OsProcess } from "./procs";
 import { ApiError, startRun, killRun, restartRun, getRun, getType, readLogFrom, isLive, buildCommand, wrapInDocker, configOf, screenOf, historyOf, sendKeys, sendMessage, activityOf, waitForRun, tmuxPath, recordSession, resumeSession, resumeAgentSession, enableRemoteControl } from "./runner";
 import { transcriptMark, recordMessage, messageStatus, runMessages, waitForReply } from "./messages";
@@ -33,6 +33,7 @@ import { ccxStatus, ccxSearch, ccxSessions, ccxShow } from "./ccx";
 import { insidePath, listDir, writeFiles, decodeContent, extractInto, archiveOf, resultsOf, makeFolder } from "./files";
 import { registerLw } from "./lw";
 import { createWatch, listWatches, getWatchOut, cancelWatch, fireWatch, watchStats, watching, startWatches, type WatchInput } from "./watches";
+import { setSetting, terminalMode, envTerminal, isTerminalMode, TERMINAL_MODES } from "./settings";
 import { listSecrets, createSecret, updateSecret, deleteSecret, readValue, secretDetail, scanOut, importFound, suggestName, type Who } from "./secrets";
 
 const PUBLIC_DIR = join(config.root, "public");
@@ -840,28 +841,34 @@ route("PUT", "/api/presets/:name", async (req, p) => {
   return json(asApiCfg(() => savePreset(p.name, b)));
 });
 route("DELETE", "/api/presets/:name", (_r, p) => json({ ok: true, ...asApiCfg(() => deletePreset(p.name)) }));
+/** Everything Settings shows: the preset defaults, and what a new session opens on the desktop. */
+const settingsOut = () => {
+  const { mode, from } = terminalMode();
+  return { ...presetsOut(), terminal_mode: mode, terminal_mode_from: from, terminal_modes: TERMINAL_MODES, open_terminal: envTerminal() || "auto", platform: process.platform };
+};
 /**
- * This machine's defaults: {default_presets: [...] | "a,b" | null, default_view: "chat" | "terminal" | null,
- * remote_control: true | false | null (claude's --remote-control on new interactive sessions)}. A field
- * left out is unchanged; null goes back to the env default (LOFIWAVE_DEFAULT_PRESETS / LOFIWAVE_DEFAULT_VIEW).
+ * This machine's settings: {default_presets: [...] | "a,b" | null, default_view: "chat" | "terminal" | null,
+ * remote_control: true | false | null (claude's --remote-control on new interactive sessions),
+ * terminal_mode: "managed" | "window" | "tab" | null (what a new session opens on this machine's desktop)}. A field
+ * left out is unchanged; null goes back to the env default (LOFIWAVE_DEFAULT_PRESETS / LOFIWAVE_DEFAULT_VIEW /
+ * LOFIWAVE_REMOTE_CONTROL / OPEN_TERMINAL). Unknown keys and bad values are refused, and then nothing is saved.
  */
+const SETTINGS: Record<string, (v: any) => string> = {
+  default_presets: (v) => asApiCfg(() => presetNames(v, "default_presets"))!.join(","),
+  default_view: (v) => { if (v !== "chat" && v !== "terminal") throw new ApiError(400, `default_view must be "chat", "terminal" or null`); return v; },
+  remote_control: (v) => { if (typeof v !== "boolean") throw new ApiError(400, "remote_control must be true, false or null"); return v ? "on" : "off"; },
+  terminal_mode: (v) => { if (!isTerminalMode(v)) throw new ApiError(400, `terminal_mode must be one of ${TERMINAL_MODES.join(", ")}, or null`); return v; },
+};
 route("PUT", "/api/settings", async (req) => {
   const b = await body(req);
-  if (b.default_presets !== undefined) {
-    if (b.default_presets === null) setSetting("default_presets", null);
-    else setSetting("default_presets", asApiCfg(() => presetNames(b.default_presets, "default_presets"))!.join(","));
-  }
-  if (b.remote_control !== undefined) {
-    if (b.remote_control !== null && typeof b.remote_control !== "boolean") throw new ApiError(400, "remote_control must be true, false or null");
-    setSetting("remote_control", b.remote_control === null ? null : b.remote_control ? "on" : "off");
-  }
-  if (b.default_view !== undefined) {
-    if (b.default_view !== null && b.default_view !== "chat" && b.default_view !== "terminal") throw new ApiError(400, `default_view must be "chat", "terminal" or null`);
-    setSetting("default_view", b.default_view);
-  }
-  return json(presetsOut());
+  const set = Object.entries(b ?? {}).filter(([, v]) => v !== undefined).map(([k, v]) => {
+    if (!Object.hasOwn(SETTINGS, k)) throw new ApiError(400, `unknown setting "${k}"`);
+    return [k, v === null ? null : SETTINGS[k](v)] as const;
+  });
+  for (const [k, v] of set) setSetting(k, v);
+  return json(settingsOut());
 });
-route("GET", "/api/settings", () => json(presetsOut()));
+route("GET", "/api/settings", () => json(settingsOut()));
 
 // ---- runs
 route("GET", "/api/runs", (_r, _p, url) => {

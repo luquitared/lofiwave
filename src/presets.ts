@@ -18,6 +18,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { db } from "./db";
+import { getSetting, setSetting } from "./settings";
 
 export class PresetError extends Error {
   constructor(public status: number, message: string) { super(message); }
@@ -142,15 +143,7 @@ export function deletePreset(name: string): { reset: boolean } {
   return { reset };
 }
 
-// ---------------------------------------------------------------- settings (one row per key)
-
-export function getSetting(key: string): string | null {
-  return db.query<{ value: string }, [string]>("SELECT value FROM settings WHERE key = ?").get(key)?.value ?? null;
-}
-export function setSetting(key: string, value: string | null) {
-  if (value === null) db.prepare("DELETE FROM settings WHERE key = ?").run(key);
-  else db.prepare("INSERT INTO settings (key, value, updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at").run(key, value, Date.now());
-}
+// ---------------------------------------------------------------- machine defaults (src/settings.ts)
 
 export const parseNames = (v: string) => [...new Set(v.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean))];
 
