@@ -237,7 +237,9 @@ export function buildCommand(type: ProcessTypeRow, opts: { cwd: string; prompt?:
   const vars = { prompt, cwd: opts.cwd, session: opts.resumeSession ?? "", instructions };
   const kept = templateArgs.filter((a) => (prompt.trim() || !a.includes("{prompt}")) && (instructions.trim() || !a.includes("{instructions}")));
   const command = substitute(type.command, vars);
-  const templ = kept.map((a) => substitute(a, vars));
+  // A prompt that is a whole arg and starts with "-" (a bulleted list) would be read as an unknown option and the agent
+  // would exit at once. A leading space makes it a plain argument to claude, codex and pi; they trim it anyway.
+  const templ = kept.map((a) => (a === "{prompt}" && prompt.startsWith("-") ? ` ${prompt}` : substitute(a, vars)));
   // A switch the template already passes (claude's --remote-control) isn't passed twice when the caller adds it too.
   // Only bare switches: `--model x` keeps its value and goes through.
   const extra = (opts.extraArgs ?? []).filter((a, i, all) => !(a.startsWith("--") && !a.includes("=") && templ.includes(a) && !/^[^-]/.test(all[i + 1] ?? "-")));
