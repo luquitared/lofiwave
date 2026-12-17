@@ -105,6 +105,15 @@ test("an {instructions} placeholder in a type's args takes them instead", () => 
   expect(buildCommand(t, { cwd: "/tmp", prompt: "go", runConfig: cfg({ instructions: "" }) }).args).toEqual(["go"]);
 });
 
+test("a prompt that starts with a dash isn't read as an option", () => {
+  const list = "- improv\n- guitar";
+  expect(buildCommand(claudeType(), { cwd: "/tmp", prompt: list, interactive: true }).args[0]).toBe(` ${list}`);
+  expect(buildCommand(claudeType(), { cwd: "/tmp", prompt: list }).args.slice(0, 2)).toEqual(["-p", ` ${list}`]);
+  // Only a whole-arg {prompt}: inside a larger arg the dash isn't at its start.
+  const t = { ...claudeType(), name: "mine", command: "mytool", args: JSON.stringify(["--msg={prompt}"]) };
+  expect(buildCommand(t, { cwd: "/tmp", prompt: list }).args).toEqual([`--msg=${list}`]);
+});
+
 test("docker: the run becomes docker run … image command args, env by name only", () => {
   const docker = parseDocker({ image: "node:22", volumes: ["/data/static:/srv/static:ro", "npm-cache:/root/.npm"], network: "host", args: ["--memory", "2g"] })!;
   const c = cfg({ docker });
