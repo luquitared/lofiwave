@@ -6,7 +6,7 @@
  * here (one from a terminal, a scheduled run, the token) belongs to the OS user lofiwave runs as.
  */
 import { homedir, hostname, userInfo } from "node:os";
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { config } from "./config";
@@ -14,7 +14,7 @@ import { db } from "./db";
 import { ApiError } from "./runner";
 import { TOKEN_ACTOR, KEY_ACTOR_PREFIX } from "./auth";
 
-const INSTALL = "ccx isn't installed on this machine: git clone https://github.com/luquitared/ccx && cd ccx && bun link (or set CCX_BIN)";
+const INSTALL = "ccx isn't installed on this machine yet: lofiwave installs it by itself on start (needs git and network; LOFIWAVE_CCX=off turns that off), or git clone https://github.com/luquitared/ccx && cd ccx && bun link (or set CCX_BIN)";
 const RUN_TIMEOUT_MS = 60_000;
 /** How long a request waits for the index to catch up before searching what is already indexed. */
 const INDEX_WAIT_MS = 10_000;
@@ -26,9 +26,15 @@ const MAX_SCAN = 6400;
 /** Whether ccx is installed here (for what a run is told about this machine). */
 export const ccxInstalled = () => ccxCommand() !== null;
 
+/** Where lofiwave keeps its own copy of ccx when the machine has none (see ensureCcx). */
+const OWN = () => join(config.dataDir, "ccx");
+const ownCli = () => join(OWN(), "src", "cli.ts");
+
 /** ccx as an argv prefix. It is a bun script, so lofiwave's own bun runs it: bun needn't be on the service's PATH. */
 function ccxCommand(): string[] | null {
-  const found = process.env.CCX_BIN?.trim() || Bun.which("ccx") || join(homedir(), ".bun", "bin", "ccx");
+  // Yours first (CCX_BIN, on the PATH, bun's global bin), then the copy lofiwave installed for itself.
+  const yours = process.env.CCX_BIN?.trim() || Bun.which("ccx") || join(homedir(), ".bun", "bin", "ccx");
+  const found = existsSync(yours) ? yours : ownCli();
   if (!existsSync(found)) return null;
   const real = realpathSync(found);
   return /\.(ts|js|mjs)$/.test(real) ? [process.execPath, real] : [real];
@@ -196,4 +202,49 @@ export async function ccxShow(url: URL, owner: boolean) {
   }
   const args = ["show", ...options(url, { line: "line", around: "around", context: "context", head: "head", tail: "tail" }), ...(flag(url, "full") ? ["--full"] : [])];
   return { machine: hostname(), ...(await ccxJson(args, target)) };
+}
+
+/**
+ * Install ccx when this machine has none, so conversation search works everywhere lofiwave runs (laptops, team
+ * boxes, cloud machines): a shallow clone of github.com/luquitared/ccx (CCX_REPO overrides it) into DATA_DIR/ccx,
+ * run with lofiwave's own bun. ccx has no dependencies, so there is nothing to build. A copy lofiwave installed is
+ * brought up to date (fast-forward only) on each start; a ccx you installed yourself is never touched.
+ * A `ccx` command goes next to `lw` in DATA_DIR/bin, which every run has on its PATH. LOFIWAVE_CCX=off: none of this.
+ * Runs in the background and never stops lofiwave from starting.
+ */
+export async function ensureCcx(binDir: string): Promise<"yours" | "installed" | "updated" | "off" | "failed"> {
+  if (/^(0|off|false|no)$/i.test(process.env.LOFIWAVE_CCX?.trim() ?? "")) return "off";
+  const yours = process.env.CCX_BIN?.trim() || Bun.which("ccx") || join(homedir(), ".bun", "bin", "ccx");
+  if (existsSync(yours)) return "yours";
+  const git = Bun.which("git");
+  if (!git) { console.warn("[ccx] not installed, and there is no git to install it with"); return "failed"; }
+  const run = async (args: string[], cwd?: string) => {
+    const p = Bun.spawn([git, ...args], { cwd, stdout: "ignore", stderr: "pipe", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+    const [err, code] = await Promise.all([new Response(p.stderr).text(), p.exited]);
+    if (code !== 0) throw new Error(err.trim().split("\n").pop() || `git exited ${code}`);
+  };
+  let result: "installed" | "updated";
+  try {
+    if (existsSync(ownCli())) {
+      await run(["pull", "--ff-only", "--quiet"], OWN());
+      result = "updated";
+    } else {
+      rmSync(OWN(), { recursive: true, force: true });
+      await run(["clone", "--depth", "1", "--quiet", process.env.CCX_REPO?.trim() || "https://github.com/luquitared/ccx", OWN()]);
+      if (!existsSync(ownCli())) throw new Error("the clone has no src/cli.ts");
+      result = "installed";
+    }
+  } catch (e: any) {
+    // An update that fails (offline, say) leaves the working copy as it was.
+    if (existsSync(ownCli())) { console.warn(`[ccx] couldn't update ${OWN()}: ${e?.message ?? e}`); result = "updated"; }
+    else { console.warn(`[ccx] couldn't install ccx: ${e?.message ?? e}`); return "failed"; }
+  }
+  try {
+    mkdirSync(binDir, { recursive: true, mode: 0o700 });
+    const sh = (x: string) => `'${x.replace(/'/g, `'\\''`)}'`;
+    writeFileSync(join(binDir, "ccx"), `#!/bin/sh\nexec ${sh(process.execPath)} ${sh(ownCli())} "$@"\n`);
+    chmodSync(join(binDir, "ccx"), 0o755);
+  } catch (e) { console.warn("[ccx] couldn't write the ccx command:", e); }
+  if (result === "installed") console.log(`[ccx] installed ccx in ${OWN()} (LOFIWAVE_CCX=off to skip)`);
+  return result;
 }

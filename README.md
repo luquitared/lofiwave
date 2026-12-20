@@ -21,7 +21,7 @@ It runs on [Bun](https://bun.sh) with SQLite and no other dependencies. Linux an
 - [Bun](https://bun.sh) 1.1+
 - [tmux](https://github.com/tmux/tmux), for interactive runs (`brew install tmux` / `apt install tmux`)
 - The agents you want to drive, on `PATH`: [Claude Code](https://docs.claude.com/en/docs/claude-code) (`claude`), [Codex](https://github.com/openai/codex) (`codex`), [pi](https://pi.dev) (`pi`), …
-- Optional: [ccx](https://github.com/luquitared/ccx), to search this machine's conversations from another one (*API → Conversation search*)
+- [ccx](https://github.com/luquitared/ccx), for conversation search: installed by lofiwave on first start if the machine has none (needs `git`; `LOFIWAVE_CCX=off` skips it)
 
 ## Install
 
@@ -168,6 +168,8 @@ Environment variables, or `KEY=VALUE` lines in `.env`:
 | `LOFIWAVE_KEYS_KEY_FILE` | `~/.config/lofiwave/keys.key` | Where the generated master key is kept (0600), outside `DATA_DIR` so a copy of the data folder alone doesn't give the keys away |
 | `KEYS_SCAN_ROOTS` | home | Colon-separated folders *Keys → Found on this computer* looks through for `.env` files (shell profiles are read too when home is one of them) |
 | `LOFIWAVE_AGENT_CONTEXT` | *(on)* | `off`: agent runs aren't told they run under lofiwave, or about `lw` and `ccx` (see *Keys*) |
+| `LOFIWAVE_CCX` | *(on)* | `off`: don't install ccx when the machine has none (see *Conversation search*) |
+| `CCX_REPO` | github.com/luquitared/ccx | Where lofiwave clones ccx from when it installs it |
 | `CWD_ROOTS` | home and temp dirs | Colon-separated folders under which `mkdir_cwd` may create a run's folder |
 | `OPEN_TERMINAL` | `auto` | Desktop terminal window opened on an interactive run. `auto` = iTerm then Terminal.app on macOS, the first of wezterm/kitty/alacritty/ghostty/foot/gnome-terminal/konsole/tilix/xfce4-terminal/mate-terminal/terminator/urxvt/xterm found on Linux; `none` to keep runs headless; or name one (`iterm`, `terminal`, `kitty`, …). Ignored on a headless machine (no `DISPLAY`/`WAYLAND_DISPLAY`). |
 
@@ -476,7 +478,7 @@ Agent runs on this machine (not on a target or in a container) also start with a
 
 ### Conversation search (ccx)
 
-[ccx](https://github.com/luquitared/ccx) is a full-text index of every Claude Code conversation on a machine. With it installed next to lofiwave (`bun link` in a clone; or `CCX_BIN=/path/to/ccx`), these search this machine's conversations from another one, and say whose each is. On the other machine: `ccx remote add <name> <this console's URL> --token <an API key>`, then `ccx search "<query>" -m <name>` and `--user <name>`.
+[ccx](https://github.com/luquitared/ccx) is a full-text index of every Claude Code conversation on a machine. lofiwave uses the ccx you have (`CCX_BIN`, `ccx` on the PATH, or bun's global bin); on a machine with none, it clones ccx into `DATA_DIR/ccx` on start, keeps that copy up to date on later starts (fast-forward only), and puts a `ccx` command next to `lw` in `DATA_DIR/bin`, so every run has it. `LOFIWAVE_CCX=off` turns that off; `CCX_REPO` installs from another URL. These search this machine's conversations from another one, and say whose each is. On the other machine: `ccx remote add <name> <this console's URL> --token <an API key>`, then `ccx search "<query>" -m <name>` and `--user <name>`.
 
 **Who finds what.** The console token is the machine's owner and finds every conversation, so your own machines can search each other. Signed-in people and API keys find what `CCX_SHARE` allows:
 
