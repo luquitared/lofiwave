@@ -29,7 +29,7 @@ import { systemUsage } from "./usage";
 import { planLimits } from "./limits";
 import { stats, sentMessages, noteSender } from "./stats";
 import { startTokenIndex, tokensFresh } from "./tokens";
-import { ccxStatus, ccxSearch, ccxSessions, ccxShow } from "./ccx";
+import { ccxStatus, ccxSearch, ccxSessions, ccxShow, ensureCcx } from "./ccx";
 import { insidePath, listDir, writeFiles, decodeContent, extractInto, archiveOf, resultsOf, makeFolder } from "./files";
 import { registerLw } from "./lw";
 import { createWatch, listWatches, getWatchOut, cancelWatch, fireWatch, watchStats, watching, startWatches, type WatchInput } from "./watches";
@@ -1300,6 +1300,8 @@ async function dispatch(req: Request, url: URL): Promise<Response> {
 
 // After every other hook (src/autopilot's), so lofiwave's own lines and `lw` on the PATH compose with them.
 registerLw();
+// ccx (conversation search) on every machine: installed by lofiwave when missing, in the background.
+void ensureCcx(join(config.dataDir, "bin"));
 startScheduler();
 startQueue();
 startTokenIndex();
