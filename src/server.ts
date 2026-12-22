@@ -7,7 +7,7 @@ import { db, now, hydrate, type ProcessTypeRow, type WorkflowRow, type RunRow, t
 import { getTarget, parseTargetConfig, checkTarget, TargetError, TARGET_KINDS } from "./targets";
 import { parseConfig, configOut, rowToConfig, dockerStatus, ConfigError } from "./configs";
 import { listPresets, getPreset, savePreset, deletePreset, presetNames, defaultPresets, defaultView, remoteControlDefault, presetInstructions, PresetError } from "./presets";
-import { listOsProcesses, cwdOf, killTree, type OsProcess } from "./procs";
+import { listOsProcesses, cwdsOf, killTree, type OsProcess } from "./procs";
 import { ApiError, startRun, killRun, restartRun, getRun, getType, readLogFrom, isLive, buildCommand, wrapInDocker, configOf, screenOf, historyOf, sendKeys, sendMessage, activityOf, waitForRun, tmuxPath, recordSession, resumeSession, resumeAgentSession, enableRemoteControl } from "./runner";
 import { transcriptMark, recordMessage, messageStatus, runMessages, waitForReply } from "./messages";
 import { describeSession, sessionForPid, locateSession, transcriptMessages, codexThreadNear, type SessionInfo } from "./agents";
@@ -221,14 +221,15 @@ async function listConsoleProcesses(filterType?: string, filterKind?: string): P
     const session = sessionForPid(p.pid) ?? (run && !child ? latestSessionOf(run.id) : null);
     out.push({ ...p, type, run_id: run?.id ?? null, managed: Boolean(run), child, drivable: Boolean(run && !child && JSON.parse(run.meta || "{}").interactive), parent_cmd: cmdOf.get(p.ppid) ?? "", workflow_name: run?.workflow_name ?? null, session });
   }
-  await Promise.all(out.map(async (p) => {
-    p.cwd = byPid.get(p.pid)?.cwd ?? (await cwdOf(p.pid));
+  const cwds = await cwdsOf(out.filter((p) => !byPid.get(p.pid)?.cwd));
+  for (const p of out) {
+    p.cwd = byPid.get(p.pid)?.cwd ?? cwds.get(p.pid) ?? null;
     // A codex we didn't start: its threads live in Codex's app-server daemon, so go by folder and start time instead.
     if (p.type === "codex" && !p.session && !p.managed && p.cwd && p.elapsedSec !== null) {
       const t = codexThreadNear(p.cwd, Date.now() - p.elapsedSec * 1000, /\sexec(\s|$)/.test(p.cmd) ? "exec" : "tui");
       if (t) p.session = describeSession("codex", t.id, { cwd: t.cwd, transcript_path: t.rollout_path });
     }
-  }));
+  }
   if (!filterType) procCwds = { at: Date.now(), cwds: out.map((p) => p.cwd).filter(Boolean) as string[] };
   out.sort((a, b) => (b.elapsedSec ?? 0) - (a.elapsedSec ?? 0));
   return out;

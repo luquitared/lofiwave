@@ -100,7 +100,10 @@ export function statuslineHook(req: Request, p: any) {
   };
   const prev = usage.get(run.id);
   usage.set(run.id, next);
-  recordClaudeLimits(limits); // the plan's limits, for Advanced → Usage (../limits.ts)
+  // The plan's limits, for Advanced → Usage (../limits.ts). The statusline also redraws in idle sessions, with the
+  // limits of their last request: only a report whose cost, context or limits moved comes from a new one.
+  const requested = prev && (prev.cost_usd !== next.cost_usd || prev.context_tokens !== next.context_tokens || JSON.stringify(prev.rate_limits) !== JSON.stringify(limits));
+  if (!prev || requested) recordClaudeLimits(limits, Boolean(requested));
   if (!prev || JSON.stringify({ ...prev, at: 0 }) !== JSON.stringify({ ...next, at: 0 })) changed(run.id, "usage");
 }
 
