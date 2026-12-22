@@ -6,7 +6,7 @@
 import { existsSync, readFileSync, writeFileSync, chmodSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 
-const URL_ = (process.env.AGENT_CONSOLE_URL || process.env.LW_DEFAULT_URL || "http://127.0.0.1:7770").replace(/\/+$/, "");
+export const URL_ = (process.env.AGENT_CONSOLE_URL || process.env.LW_DEFAULT_URL || "http://127.0.0.1:7770").replace(/\/+$/, "");
 const RUN = process.env.AGENT_CONSOLE_RUN_ID || "";
 
 /** The run's token, or (in your own terminal, through the DATA_DIR/bin/lw shim) the console's token file. */
@@ -40,9 +40,9 @@ export const KEYS_HELP = `Keys (API keys and secrets on this machine, encrypted 
   lw keys where <name>             the files that have this key's value
 `;
 
-function die(msg: string, code = 1): never { console.error(`lw: ${msg}`); process.exit(code); }
+export function die(msg: string, code = 1): never { console.error(`lw: ${msg}`); process.exit(code); }
 
-async function call(method: string, path: string, body?: unknown): Promise<any> {
+export async function call(method: string, path: string, body?: unknown): Promise<any> {
   let res: Response;
   try {
     res = await fetch(`${URL_}/api${path}`, {
@@ -59,7 +59,7 @@ async function call(method: string, path: string, body?: unknown): Promise<any> 
 }
 
 /** Positionals and --flags; `multi` flags may repeat, `bools` take no value. Everything after `--` is kept apart. */
-function parse(argv: string[], bools: string[] = [], multi: string[] = []) {
+export function parse(argv: string[], bools: string[] = [], multi: string[] = []) {
   const pos: string[] = [], flags: Record<string, string> = {}, lists: Record<string, string[]> = {};
   let after: string[] | null = null;
   for (let i = 0; i < argv.length; i++) {
