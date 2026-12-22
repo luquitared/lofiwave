@@ -87,7 +87,7 @@ curl "${api}/runs/12/messages/3?wait=600" -H "authorization: Bearer $KEY"
 
 - Every run has \`activity\` (\`working\` | \`idle\` | \`waiting_input\` | \`done\`) and \`activity_since\`: no need to read the screen to tell.
 - \`GET ${api}/runs/12/sessions/<session_id>/messages\` is the conversation so far (the run's \`session_id\` is on \`GET ${api}/runs/12\`); \`POST ${api}/runs/12/kill\` stops it.
-- An idle interactive claude run nobody watches ends by itself after \`AGENT_IDLE_STOP_SEC\` (default 30 min; \`"stop_when_idle": false\` keeps it, \`"idle_stop_sec": N\` sets it), so finished workers free their memory. \`wait?until=done\` waits for the end.
+- An idle interactive claude run nobody watches goes to sleep after \`AGENT_IDLE_STOP_SEC\` (default 1 hour; a message to it wakes it as a new run, returned as \`run\`; a worker with a \`group\` or \`parent_run\` just ends; \`"stop_when_idle": false\` keeps it, \`"idle_stop_sec": N\` sets it), so finished workers free their memory. \`wait?until=done\` waits for the end.
 
 Drive it with these calls, not by reading the terminal:
 

@@ -1,0 +1,48 @@
+#!/usr/bin/env bun
+// A stand-in for Claude Code's TUI that finishes its turns and then sits idle, for test/sleep.e2e.test.ts. Like Claude
+// Code it keeps the pid registry and the transcript, draws an input box between two rules, and `--resume <id>`
+// continues that session. FAKE_RESUME_ASKS=1: a resume stops at a question first. Its argv goes in argv.jsonl.
+import { mkdirSync, writeFileSync, appendFileSync } from "node:fs";
+import { join } from "node:path";
+import { homedir } from "node:os";
+import { randomUUID } from "node:crypto";
+
+const argv = process.argv.slice(2), at = argv.indexOf("--resume");
+const sid = at >= 0 ? argv[at + 1] : randomUUID(), cwd = process.cwd();
+const regDir = join(homedir(), ".claude", "sessions"), projDir = join(homedir(), ".claude", "projects", cwd.replace(/[^A-Za-z0-9]/g, "-"));
+mkdirSync(regDir, { recursive: true });
+mkdirSync(projDir, { recursive: true });
+appendFileSync(join(homedir(), "argv.jsonl"), JSON.stringify({ pid: process.pid, argv }) + "\n");
+const line = (d: Record<string, any>) => appendFileSync(join(projDir, `${sid}.jsonl`), JSON.stringify({ ...d, timestamp: new Date().toISOString(), sessionId: sid, cwd }) + "\n");
+const register = (status: string) => writeFileSync(join(regDir, `${process.pid}.json`), JSON.stringify({ pid: process.pid, sessionId: sid, cwd, startedAt: Date.now(), status, statusUpdatedAt: Date.now() }));
+const rule = "─".repeat(60);
+let input = "", asking = at >= 0 && process.env.FAKE_RESUME_ASKS === "1";
+const draw = () => process.stdout.write(asking ? "\x1b[2J\x1b[H Resume this conversation?\r\n" : `\x1b[2J\x1b[H fake claude · ${sid}\r\n${rule}\r\n❯ ${input}\r\n${rule}\r\n`);
+
+async function turn(text: string) {
+  register("busy");
+  const promptId = randomUUID();
+  line({ type: "user", isSidechain: false, promptId, uuid: randomUUID(), message: { role: "user", content: text } });
+  await Bun.sleep(300);
+  if (text.startsWith("wake me")) line({ type: "assistant", isSidechain: false, uuid: randomUUID(), message: { id: `msg_${randomUUID()}`, role: "assistant", content: [{ type: "tool_use", id: "t1", name: "ScheduleWakeup", input: { delaySeconds: 3600 } }] } });
+  line({ type: "assistant", isSidechain: false, uuid: randomUUID(), message: { id: `msg_${randomUUID()}`, role: "assistant", content: [{ type: "text", text: `ANSWER: ${text}` }], stop_reason: "end_turn" } });
+  line({ type: "system", subtype: "turn_duration", durationMs: 1 });
+  register("idle");
+}
+if (process.stdin.isTTY) process.stdin.setRawMode(true);
+process.stdin.on("data", (buf: Buffer) => {
+  for (const ch of buf.toString("utf8").replace(/\x1b\[20[01]~/g, "")) {
+    if (ch === "\r" || ch === "\n") {
+      const text = input.trim();
+      input = "";
+      if (asking) { asking = false; register("idle"); }
+      else if (text) turn(text);
+    } else if (ch === "\x03") process.exit(0);
+    else if (ch >= " ") input += ch;
+  }
+  draw();
+});
+await Bun.sleep(300);
+register(asking ? "waiting" : "idle");
+draw();
+if (at < 0 && argv[0] && !argv[0].startsWith("-")) await turn(argv[0]);

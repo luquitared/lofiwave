@@ -109,10 +109,10 @@ class ChatView {
    * base: "/runs/12" or "/sessions/<id>". onTerminal: switches the pane to the terminal (null when there isn't one).
    * ended: a run that has stopped, shown read-only with no composer.
    */
-  constructor(base, { onTerminal = null, ended = false } = {}) {
+  constructor(base, { onTerminal = null, ended = false, note = "" } = {}) {
     this.base = base;
     this.onTerminal = onTerminal;
-    this.ended = ended;
+    this.ended = ended; this.note = note;
     this.items = new Map();
     this.floor = 0; this.hasEarlier = false;
     this.status = ""; this.waitingFor = ""; this.cwd = ""; this.sessionId = "";
@@ -183,7 +183,7 @@ class ChatView {
     return h("div", { class: "chat-foot muted" },
       h("span", { class: "chat-pill" }, h("span", { class: "dot" }), h("span", { class: "chat-pill-text" }, "")),
       h("span", { class: "chat-usage", hidden: true }),
-      h("span", { class: "chat-foot-note" }, this.composer ? "" : this.ended ? "Read-only: this session has ended. Turn it back on to keep going." : "Read-only: this session runs outside lofiwave."),
+      h("span", { class: "chat-foot-note" }, this.composer ? "" : this.note ? this.note : this.ended ? "Read-only: this session has ended. Turn it back on to keep going." : "Read-only: this session runs outside lofiwave."),
     );
   }
 

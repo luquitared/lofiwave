@@ -93,7 +93,9 @@ export const config = {
    * ends once it has been idle this long with nobody watching it, so finished agents don't sit holding memory for
    * days. 0 turns it off; a run can opt out with `stop_when_idle: false` or set its own `idle_stop_sec`.
    */
-  agentIdleStopSec: Number(process.env.AGENT_IDLE_STOP_SEC ?? 1800),
+  agentIdleStopSec: Number(process.env.AGENT_IDLE_STOP_SEC ?? 3600),
+  /** With no room for another agent, a session idle at least this long is put to sleep to make some. */
+  makeRoomIdleSec: Number(process.env.MAKE_ROOM_IDLE_SEC ?? 300),
   /** How much of the end of a run's log is copied into runs.output when it finishes. */
   outputTailBytes: Number(process.env.OUTPUT_TAIL_BYTES ?? 64 * 1024),
   /**

@@ -176,3 +176,17 @@ test("promises to report back, and plain answers", () => {
   ]) expect(PROMISE.test(t)).toBe(true);
   for (const t of ["Done: all 123 clips are built and verified.", "PR #12 is merged; nothing is waiting on you."]) expect(PROMISE.test(t)).toBe(false);
 });
+
+test("pending work: a monitor, a background agent, a wakeup or a scheduled task keeps a session open until it's over", async () => {
+  const { hasPendingWork, newTranscriptState } = await import("../src/watches");
+  const t = Date.now(), H = 3_600_000;
+  const task = (kind: any, o: any = {}) => ({ ...newTranscriptState(), tasks: new Map([["x", { id: "x", kind, description: "", started_at: t - H, output_file: "", expires_at: null, ended_at: null, end_status: "", ...o }]]) });
+  expect(hasPendingWork(newTranscriptState(), t)).toBe(false);
+  expect(hasPendingWork(task("monitor"), t)).toBe(true);
+  expect(hasPendingWork(task("monitor", { expires_at: t - 1 }), t)).toBe(false);
+  expect(hasPendingWork(task("agent"), t)).toBe(true);
+  expect(hasPendingWork(task("agent", { started_at: t - 13 * H }), t)).toBe(false);
+  expect(hasPendingWork({ ...newTranscriptState(), crons: [t - H] }, t)).toBe(true);
+  expect(hasPendingWork({ ...newTranscriptState(), wake: { at: t - H, wake_at: t + H, reason: "", seen: false } }, t)).toBe(true);
+  expect(hasPendingWork({ ...newTranscriptState(), wake: { at: t - H, wake_at: t - H, reason: "", seen: false } }, t)).toBe(false);
+});

@@ -951,3 +951,7 @@ textarea.masked:not(:focus) { -webkit-text-security:disc; }
 #watch-stats dl { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 14px; margin: 0; }
 #watch-stats dt { color: var(--text); }
 #watch-stats dd { margin: 0; }
+
+/* a sleeping session: no process, a message wakes it */
+.rail-item.asleep .rail-title { color:var(--muted); }
+.rail-item.asleep:hover .rail-title, .rail-item.asleep.active .rail-title { color:var(--text); }
