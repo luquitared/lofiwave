@@ -175,7 +175,7 @@ Environment variables, or `KEY=VALUE` lines in `.env`:
 lofiwave/
 ├── src/       server.ts (HTTP + API), db.ts, secrets.ts, lw.ts, runner.ts, targets.ts, configs.ts, e2b.ts, jobs.ts, capacity.ts, files.ts, connect.ts, vtscreen.ts, scheduler.ts, cron.ts, procs.ts, agents.ts, terminal.ts
 ├── public/    the single-page UI
-├── scripts/   lw.ts + lw-keys.ts (the lw command), start.sh, service installers, Claude Code session hook, Tailscale helpers
+├── scripts/   lw.ts + lw-keys.ts + lw-sessions.ts (the lw command), start.sh, service installers, Claude Code session hook, Tailscale helpers
 └── data/      database, logs, token (created on first start, git-ignored)
 ```
 
@@ -442,6 +442,22 @@ The Console's **Chat** view, and **View chat** on Claude sessions lofiwave didn'
 | `GET /api/runs/:id/chat/changes/file?prompt=&path=` | one file's change in that turn: `{hunks, binary}` (hunks as in `structuredPatch`) |
 | `POST /api/hooks/message`, `/api/hooks/turn`, `/api/hooks/statusline` | called by Claude's `MessageDisplay`, `UserPromptSubmit`/`Stop` hooks and by `scripts/claude-statusline.ts` (same headers as above); all reply `{}` |
 
+### Sessions from the command line
+
+`lw` (on every run's PATH; for your own terminal, `ln -s <DATA_DIR>/bin/lw ~/.local/bin/lw`) starts and drives this console's sessions:
+
+```
+lw ls                                       # live sessions: working, idle, or needs an answer (--all: ended ones too)
+lw start "fix the failing test" --cwd ~/projects/app --args "--permission-mode acceptEdits"
+lw send 12 "now run the whole suite" --wait # prints its reply; without --wait it only delivers the message
+lw wait 12 --for 20m                        # until its turn is over, then the last thing it said (--done: until it ends)
+lw log 12                                   # the conversation so far (--screen: what its terminal shows)
+lw stop 12
+lw open 12                                  # in the browser
+```
+
+`send --wait` and `wait` exit 2 when the time runs out and 3 when the session needs an answer (a permission prompt or a question). `ls`, `start`, `send`, `wait` and `log` take `--json`. A session started from inside another one is recorded as its worker (`parent_run`). `send --wait` needs a Claude session on this machine; for other agents use `wait`, then `log`. Set `AGENT_CONSOLE_URL` and `AGENT_CONSOLE_TOKEN` (an API key) to use another console, with `--cwd` a folder on that machine.
+
 ### Keys (API keys and secrets for agents)
 
 The *Keys* tab holds the API keys, tokens and passwords this machine's agents use. Each has a name (`openai-personal`), the env var it usually goes in, a service, a note, fields that go with it (account, project, dashboard URL) and tags. The value is encrypted in the database (AES-256-GCM, with the master key outside it: `LOFIWAVE_KEYS_KEY_FILE`); the rest is plain, so it can be searched. *Found on this computer* lists the keys in `.env` files and shell profiles that lofiwave doesn't hold yet, grouped by value, for import; a stored key shows every file it is also written in, which is the list to update when you rotate it. Everyone who can use the console can use its keys, and every read is logged with who did it and for what.
@@ -461,7 +477,7 @@ lw keys scan                                # found on this computer, not stored
 lw keys reveal openai-personal              # prints it: the last resort
 ```
 
-Agent runs on this machine (not on a target or in a container) also start with a few lines of instructions, ahead of their config's: that they run under lofiwave, what `lw keys` is for, and, when it's installed, that `ccx` searches past conversations. `LOFIWAVE_AGENT_CONTEXT=off` leaves them out.
+Agent runs on this machine (not on a target or in a container) also start with a few lines of instructions, ahead of their config's: that they run under lofiwave, what `lw keys` and the session commands are for, and, when it's installed, that `ccx` searches past conversations. `LOFIWAVE_AGENT_CONTEXT=off` leaves them out.
 
 | Method & path | Description |
 |---|---|
