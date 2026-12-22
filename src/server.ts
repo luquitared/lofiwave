@@ -8,7 +8,7 @@ import { getTarget, parseTargetConfig, checkTarget, TargetError, TARGET_KINDS } 
 import { parseConfig, configOut, rowToConfig, dockerStatus, ConfigError } from "./configs";
 import { listPresets, getPreset, savePreset, deletePreset, presetNames, defaultPresets, defaultView, remoteControlDefault, presetInstructions, PresetError } from "./presets";
 import { listOsProcesses, cwdOf, killTree, type OsProcess } from "./procs";
-import { ApiError, startRun, killRun, restartRun, getRun, getType, readLogFrom, isLive, buildCommand, wrapInDocker, configOf, screenOf, historyOf, sendKeys, sendMessage, activityOf, waitForRun, tmuxPath, recordSession, resumeSession, resumeAgentSession, enableRemoteControl } from "./runner";
+import { ApiError, startRun, awake, sleepRun, wakeRun, killRun, restartRun, getRun, getType, readLogFrom, isLive, buildCommand, wrapInDocker, configOf, screenOf, historyOf, sendKeys, sendMessage, activityOf, waitForRun, tmuxPath, recordSession, resumeSession, resumeAgentSession, enableRemoteControl } from "./runner";
 import { transcriptMark, recordMessage, messageStatus, runMessages, waitForReply } from "./messages";
 import { describeSession, sessionForPid, locateSession, transcriptMessages, codexThreadNear, type SessionInfo } from "./agents";
 import { startScheduler, refreshNextRun, runWorkflow, computeNext } from "./scheduler";
@@ -591,10 +591,15 @@ route("GET", "/api/console", async () => {
   const liveBySession = new Map(live.flatMap((r) => r.sessions.map((s) => [s.session_id, r.id] as const)));
   const adoptable = (await listConsoleProcesses(undefined, "agent")).filter((p) => !p.child && !(p.run_id && liveRunIds.has(p.run_id)))
     .map((p) => ({ ...p, live_run: (p.session?.session_id && liveBySession.get(p.session.session_id)) || null }));
+  // asleep: idle sessions whose process was ended to free memory; a message wakes them (unless they are open again already).
+  const liveSids = new Set(live.flatMap((r) => r.sessions.map((s: { session_id: string }) => s.session_id)));
+  const asleep = db.query<RunRow, []>("SELECT * FROM runs WHERE status != 'running' AND json_extract(meta, '$.asleep') IS NOT NULL ORDER BY ended_at DESC LIMIT 100").all()
+    .map(withSessions).filter((r) => !r.sessions.some((s: { session_id: string }) => liveSids.has(s.session_id)));
+  const asleepIds = new Set(asleep.map((r) => r.id));
   // ended: recent interactive runs that have stopped, newest first, one per conversation, leaving out any that is live again.
-  const seen = new Set(live.flatMap((r) => r.sessions.map((s) => s.session_id)));
+  const seen = new Set([...live, ...asleep].flatMap((r) => r.sessions.map((s: { session_id: string }) => s.session_id)));
   const ended = db.query<RunRow, []>("SELECT * FROM runs WHERE status != 'running' AND json_extract(meta, '$.interactive') = 1 ORDER BY pinned_at IS NULL, started_at DESC LIMIT 100").all()
-    .map(withSessions)
+    .filter((r) => !asleepIds.has(r.id)).map(withSessions)
     .filter((r) => {
       const sid = r.sessions.at(-1)?.session_id;
       if (!sid) return true;
@@ -603,7 +608,7 @@ route("GET", "/api/console", async () => {
       return true;
     })
     .slice(0, 30);
-  return json({ live, headless, adoptable, ended });
+  return json({ live, asleep, headless, adoptable, ended });
 });
 
 route("POST", "/api/processes/preview", async (req) => {
@@ -950,6 +955,10 @@ route("POST", "/api/runs/:id/pin", async (req, p) => {
   return json(runOut(getRun(id)));
 });
 route("POST", "/api/runs/:id/kill", async (_r, p, url) => json(runOut(await killRun(Number(p.id), bool(url.searchParams.get("force"), false)))));
+// Put an idle claude session to sleep (its process ends, its conversation stays), or wake one up without a message:
+// the answer is the run it goes on as. Sending a message wakes it too; killing a sleeping run ends it for good.
+route("POST", "/api/runs/:id/sleep", async (_r, p) => json(runOut(await sleepRun(Number(p.id)))));
+route("POST", "/api/runs/:id/wake", async (_r, p) => json(runOut(await wakeRun(Number(p.id)))));
 // Body (optional): {presets: [...]} starts it again with these presets instead of the ones it had.
 route("POST", "/api/runs/:id/restart", async (req, p) => {
   const b = await body(req);
@@ -969,8 +978,8 @@ route("POST", "/api/runs/:id/keys", async (req, p) => {
 // mid-turn), attempts, sent_at}. GET …/messages/:message_id then says what became of it and gives the reply.
 route("POST", "/api/runs/:id/message", async (req, p) => {
   const b = await body(req);
-  const run = getRun(Number(p.id));
   const text = str(b.text, "text", { required: true });
+  const run = await awake(getRun(Number(p.id))); // a sleeping session wakes for it, as a new run
   const mark = transcriptMark(run);
   noteSender(run.id, actor.getStore(), "api");
   const r = await sendMessage(run, text);
@@ -1131,9 +1140,10 @@ route("POST", "/api/runs/:id/chat/send", async (req, p) => {
   const draft = str(b.draft, "draft");
   if (draft && draft !== "replace" && draft !== "append") throw new ApiError(400, `draft must be "replace" or "append"`);
   const text = str(b.text, "text");
-  noteSender(Number(p.id), actor.getStore(), "chat");
-  const r = await chatSend(Number(p.id), { text, files: strArray(b.files, "files"), draft: draft as "replace" | "append" | "" });
-  return json({ ...r, opens_menu: opensMenu(text) });
+  const id = (await awake(getRun(Number(p.id)))).id; // a sleeping session wakes for it, as a new run
+  noteSender(id, actor.getStore(), "chat");
+  const r = await chatSend(id, { text, files: strArray(b.files, "files"), draft: draft as "replace" | "append" | "" });
+  return json({ ...r, run_id: id, opens_menu: opensMenu(text) });
 });
 route("POST", "/api/runs/:id/chat/interrupt", async (_r, p) => json(await chatInterrupt(Number(p.id))));
 route("GET", "/api/runs/:id/chat/screen", async (_r, p, url) => json(await chatScreen(Number(p.id), int(url.searchParams.get("lines"), "lines", 20))));
@@ -1235,6 +1245,8 @@ const server = Bun.serve<WsData>({
     if (path === "/api/hooks/permission") srv.timeout(req, 0);
     // A long-poll sends nothing until it answers: don't let the idle timeout (10s by default) cut it off.
     if (/^\/api\/runs\/\d+\/wait\/?$/.test(path)) srv.timeout(req, 0);
+    // Waking a sleeping session (a message does it too) takes as long as claude takes to start.
+    if (/^\/api\/runs\/\d+\/(wake|sleep|message|chat\/send)\/?$/.test(path)) srv.timeout(req, 120);
     const ws = req.headers.get("upgrade")?.toLowerCase() === "websocket";
     const tty = ws && path.match(/^\/api\/runs\/(\d+)\/tty$/);
     const chat = ws && path.match(/^\/api\/(runs|sessions)\/([^/]+)\/chat$/);

@@ -6,7 +6,7 @@
  * in `runs`, so it survives a restart of the console.
  */
 import { db, now, type RunRow } from "./db";
-import { ApiError, startRun, getType, getRun, buildCommand, configOf, type StartOptions } from "./runner";
+import { ApiError, startRun, makeRoom, getType, getRun, buildCommand, configOf, type StartOptions } from "./runner";
 import { admissionBlocker, queuedRuns } from "./capacity";
 import { existsSync, statSync } from "node:fs";
 import { actor } from "./auth";
@@ -22,7 +22,9 @@ export async function startJob(opts: StartOptions, o: { queue?: boolean; prepare
   if (getType(opts.typeName).kind === "agent") {
     // Runs already waiting go first: a new one only jumps in when nothing is queued.
     const waiting = queuedRuns();
-    const blocked = admissionBlocker() ?? (waiting ? `${waiting} run${waiting === 1 ? " is" : "s are"} already queued` : null);
+    let full = admissionBlocker();
+    if (full && !waiting && await makeRoom()) full = admissionBlocker(); // an idle session goes to sleep for it
+    const blocked = full ?? (waiting ? `${waiting} run${waiting === 1 ? " is" : "s are"} already queued` : null);
     if (blocked) {
       if (!o.queue) throw new ApiError(429, `machine is full: ${blocked}. Try again later, or pass "queue": true to start it when there is room.`);
       o.prepare?.();
@@ -59,7 +61,7 @@ async function pump() {
   pumping = true;
   try {
     const next = db.query<RunRow, []>("SELECT * FROM runs WHERE status = 'queued' ORDER BY id LIMIT 1").get();
-    if (!next || admissionBlocker()) return;
+    if (!next || (admissionBlocker() && (!(await makeRoom()) || admissionBlocker()))) return;
     const { queued, ...meta } = JSON.parse(next.meta || "{}");
     try {
       await startRun({ ...(queued as QueuedOpts), meta, runId: next.id });

@@ -38,6 +38,11 @@ type LiveEntry = {
   timer?: ReturnType<typeof setTimeout>;
   killedBy?: string;
   done: Promise<void>;
+  /** An idle claude session: when it went idle with nobody watching, and how to put it to sleep. Set while it could sleep. */
+  idle?: { since: number };
+  sleep?: (why: string) => Promise<void>;
+  /** Closed by idle stop, to be woken by the next message rather than ended. */
+  asleep?: boolean;
 };
 const live = new Map<number, LiveEntry>();
 /** Runs startRun is still setting up (no pid yet, not in `live`): reconcileRuns must leave them alone. */
@@ -340,7 +345,8 @@ export async function startRun(opts: StartOptions): Promise<RunRow> {
   const piSession = isPi && !piPicks ? randomUUID() : isPi ? opts.resumeSession ?? "" : "";
   if (isPi && !piPicks) { args = [...args.slice(0, template_len), "--session-id", piSession, ...args.slice(template_len)]; template_len += 2; }
   // Too many agents (or too little memory) and one more could take the machine down: refuse; the caller may queue.
-  const blocked = type.kind === "agent" && !target ? admissionBlocker() : null;
+  let blocked = type.kind === "agent" && !target ? admissionBlocker() : null;
+  if (blocked && await makeRoom()) blocked = admissionBlocker();
   if (blocked) throw new ApiError(429, `machine is full: ${blocked}. Try again later, or pass "queue": true to start it when there is room.`);
   const typeEnv: Record<string, string> = JSON.parse(type.env || "{}");
   // Results go in <cwd>/out/. Not made in the home folder or / (a session reopened there), where it would just be litter.
@@ -631,26 +637,33 @@ async function watchPane(w: Watch): Promise<number | null> {
 
     // Only claude's registry is trusted to say "idle" for this: a screen that looks quiet may be a long tool call.
     const stopAfter = idleStopSecOf(meta, w.isClaude);
-    if (stopAfter > 0 && reg && act && !entry.killedBy) {
-      // Background shells still running, or a watch waiting to report: the agent isn't done, so it isn't closed.
-      const kept = act.background || idleKeepers.some((k) => k(id));
-      if (act.activity === "idle" && !kept && (sawBusy || !meta.stop_when_idle)) {
-        idleSince ||= Date.now();
-        // Someone watching (a browser terminal or the simple view, a desktop window, tmux attach) may be about to type.
-        if (Number(attached) > 0 || Date.now() - (screenSeenAt.get(sess) ?? 0) < 30_000) idleSince = Date.now();
-        if (Date.now() - idleSince >= stopAfter * 1000) {
-          entry.killedBy = "idle";
-          // claude clears its screen on the way out: keep what it showed last (its answer) before closing it.
-          const last = await tmux("capture-pane", "-p", "-J", "-t", tmuxTarget(sess));
-          if (last.code === 0) sink.write(last.out.replace(/\n{3,}/g, "\n\n").replace(/\s+$/, "") + "\n");
-          sink.write(`\n# lofiwave: finished, idle for ${stopAfter}s; closing the session\n`);
-          killTree(pid, false).catch(() => {});
-        }
-      } else {
-        if (act.activity !== "idle") sawBusy = true;
-        idleSince = 0;
-      }
+    // Background shells still running, a watch waiting to report, a monitor or wakeup due: the agent isn't done, so it
+    // isn't closed. Neither is a pinned session.
+    const canStop = stopAfter > 0 && reg && act?.activity === "idle" && !act.background && !entry.killedBy && (sawBusy || !meta.stop_when_idle)
+      && !isPinned(id) && !idleKeepers.some((k) => k(id));
+    if (!canStop) {
+      if (act && act.activity !== "idle") sawBusy = true;
+      idleSince = 0;
+      entry.idle = entry.sleep = undefined;
+      continue;
     }
+    idleSince ||= Date.now();
+    // Someone watching (a browser terminal or the simple view, a desktop window, tmux attach) may be about to type.
+    if (Number(attached) > 0 || Date.now() - (screenSeenAt.get(sess) ?? 0) < 30_000) idleSince = Date.now();
+    const stop = async (why: string) => {
+      if (entry.killedBy) return;
+      entry.killedBy = "idle";
+      // A session of someone's sleeps until the next message; a workflow's run or a swarm's worker is finished.
+      entry.asleep = !meta.stop_when_idle && !meta.group && !meta.parent_run;
+      // claude clears its screen on the way out: keep what it showed last (its answer) before closing it.
+      const last = await tmux("capture-pane", "-p", "-J", "-t", tmuxTarget(sess));
+      if (last.code === 0) sink.write(last.out.replace(/\n{3,}/g, "\n\n").replace(/\s+$/, "") + "\n");
+      sink.write(`\n# lofiwave: finished, ${why}; ${entry.asleep ? "putting the session to sleep" : "closing the session"}\n`);
+      await killTree(pid, false).catch(() => {});
+    };
+    entry.idle = { since: idleSince };
+    entry.sleep = stop;
+    if (Date.now() - idleSince >= stopAfter * 1000) await stop(`idle for ${stopAfter}s`);
   }
 }
 
@@ -690,6 +703,8 @@ async function finishRun(r: {
   notedSessions.delete(id);
   db.prepare("UPDATE runs SET status = ?, ended_at = ?, exit_code = ?, output = ?, error = ? WHERE id = ?")
     .run(status, now(), code, readTail(logPath, config.outputTailBytes), entry.error ?? (code === null && !entry.killedBy ? (entry.lostWhy ? entry.lostWhy : r.onTarget ? "the sandbox run ended without a result" : "tmux session disappeared") : ""), id);
+  // Not through saveMeta: nothing else writes this run's meta any more, but `meta` here may be older than the row.
+  if (entry.asleep && db.query("SELECT 1 FROM sessions WHERE run_id = ?").get(id)) db.prepare("UPDATE runs SET meta = json_set(meta, '$.asleep', ?) WHERE id = ?").run(now(), id);
   markDone();
 }
 
@@ -989,6 +1004,11 @@ export async function killRun(id: number, force = false): Promise<RunRow> {
     await Promise.race([entry.done, Bun.sleep(3000)]);
     return getRun(id);
   }
+  // Stopping a sleeping session: it just ends.
+  if (run.status !== "running" && sleepOf(run).asleep) {
+    db.prepare("UPDATE runs SET meta = json_remove(meta, '$.asleep') WHERE id = ?").run(id);
+    return getRun(id);
+  }
   if (run.status !== "running" || !run.pid) throw new ApiError(409, `run ${id} is not running`);
   if (entry) entry.killedBy = "user";
   await killTree(run.pid, force);
@@ -1057,7 +1077,99 @@ export async function resumeSession(runId: number, sessionId: string, o: { prese
   const runMeta = JSON.parse(run.meta || "{}");
   const cfg = runMeta.config;
   const config = cfg && db.query("SELECT 1 FROM configs WHERE name = ?").get(cfg) ? cfg : undefined;
-  return resumeAgentSession({ agent: s.agent, sessionId, cwd: s.cwd || run.cwd, typeName, env: JSON.parse(run.env || "{}"), config, presets: o.presets ?? runMeta.presets ?? [] });
+  // The args it was started with beyond its type's (--model, --add-dir, --mcp-config…): claude restores none of them.
+  const extraArgs = typeName === run.type_name && typeof runMeta.template_len === "number" ? withoutSessionArgs(JSON.parse(run.args || "[]").slice(runMeta.template_len)) : [];
+  return resumeAgentSession({
+    agent: s.agent, sessionId, cwd: s.cwd || run.cwd, typeName, env: JSON.parse(run.env || "{}"), config, presets: o.presets ?? runMeta.presets ?? [], extraArgs,
+    idleStopSec: typeof runMeta.idle_stop_sec === "number" ? runMeta.idle_stop_sec : undefined,
+  });
+}
+
+/** Extra args without the ones that pick a session: a resume picks its own. */
+export function withoutSessionArgs(args: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    if (/^--(session-id|resume)=/.test(args[i]) || ["--continue", "-c", "--fork-session"].includes(args[i])) continue;
+    if (["--session-id", "--resume", "-r"].includes(args[i])) { if (args[i + 1] !== undefined && !args[i + 1].startsWith("-")) i++; continue; }
+    out.push(args[i]);
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- asleep
+
+/**
+ * A claude session nobody has used for a while is put to sleep: its process ends and frees its memory, and the run
+ * keeps `meta.asleep` (when). The conversation is on disk, so the next message wakes it (`claude --resume`) as a new
+ * run, which `meta.woken_as` on the old one points to.
+ */
+const sleepOf = (run: RunRow): { asleep?: number; woken_as?: number } => { const m = JSON.parse(run.meta || "{}"); return { asleep: m.asleep, woken_as: m.woken_as }; };
+
+const isPinned = (id: number) => Boolean(db.query<{ pinned_at: number | null }, [number]>("SELECT pinned_at FROM runs WHERE id = ?").get(id)?.pinned_at);
+
+/** Put an idle session to sleep now, though someone may be looking at it. */
+export async function sleepRun(id: number): Promise<RunRow> {
+  const run = getRun(id);
+  if (run.status !== "running") { if (sleepOf(run).asleep) return run; throw new ApiError(409, `run ${id} is not running`); }
+  const entry = live.get(id);
+  if (!entry?.sleep) throw new ApiError(409, `run ${id} can't sleep now: only an idle claude session can, with idle stop on, not pinned, and with nothing of its own still running`);
+  await entry.sleep("asked to sleep");
+  await Promise.race([entry.done, Bun.sleep(10_000)]);
+  return getRun(id);
+}
+
+/** Put the session that has been idle longest to sleep, to make room for another agent. False when none can. */
+export async function makeRoom(): Promise<boolean> {
+  const cutoff = Date.now() - config.makeRoomIdleSec * 1000;
+  const next = [...live.values()].filter((e) => e.sleep && !e.killedBy && e.idle!.since <= cutoff).sort((a, b) => a.idle!.since - b.idle!.since)[0];
+  if (!next) return false;
+  await next.sleep!("making room for another agent");
+  await Promise.race([next.done, Bun.sleep(10_000)]);
+  return true;
+}
+
+const waking = new Map<number, Promise<RunRow>>();
+/** The running run for this conversation: the run itself, or the one that wakes it. Several callers at once share one wake. */
+export async function wakeRun(id: number): Promise<RunRow> {
+  const run = getRun(id);
+  if (run.status === "running") return run;
+  const { asleep, woken_as } = sleepOf(run);
+  if (woken_as) return wakeRun(woken_as);
+  const already = waking.get(id);
+  if (already) return already;
+  if (!asleep) throw new ApiError(409, `run ${id} is not running`);
+  const p = (async () => {
+    const s = db.query<{ session_id: string }, [number]>("SELECT session_id FROM sessions WHERE run_id = ? ORDER BY started_at DESC, id DESC LIMIT 1").get(id);
+    if (!s) throw new ApiError(409, `run ${id} has no session to wake`);
+    const next = await resumeSession(id, s.session_id);
+    db.prepare("UPDATE runs SET pinned_at = (SELECT pinned_at FROM runs WHERE id = ?) WHERE id = ?").run(id, next.id);
+    db.prepare("UPDATE runs SET pinned_at = NULL, meta = json_set(json_remove(meta, '$.asleep'), '$.woken_as', ?) WHERE id = ?").run(next.id, id);
+    return getRun(next.id);
+  })().finally(() => waking.delete(id));
+  waking.set(id, p);
+  return p;
+}
+
+/**
+ * The run to send a message to: `run` when it is running, else the conversation woken up and ready to be typed into.
+ * If it comes back with a question of its own on screen, that is for a person: 409, with the new run's id.
+ */
+export async function awake(run: RunRow, timeoutMs = 60_000): Promise<RunRow> {
+  const s = sleepOf(run);
+  if (run.status === "running" || !(s.asleep || s.woken_as || waking.has(run.id))) return run;
+  const next = await wakeRun(run.id);
+  const sess = JSON.parse(next.meta || "{}").tmux as string;
+  const deadline = Date.now() + timeoutMs;
+  for (let seen = 0; Date.now() < deadline; await Bun.sleep(300)) {
+    if (getRun(next.id).status !== "running") throw new ApiError(409, `the session ended while waking up; see run ${next.id}`, { run_id: next.id });
+    const reg = next.pid ? claudeRegistry(true).byPid.get(next.pid) : undefined;
+    if (reg?.status === "waiting") throw new ApiError(409, `the session is awake as run ${next.id}, but asks something first; answer it, then send the message`, { run_id: next.id });
+    const cap = reg ? await tmux("capture-pane", "-p", "-t", tmuxTarget(sess)) : null;
+    // Twice in a row: the box is drawn a moment before it takes input.
+    seen = cap?.code === 0 && inputBox(cap.out) !== null ? seen + 1 : 0;
+    if (seen >= 2) return getRun(next.id);
+  }
+  throw new ApiError(504, `the session is awake as run ${next.id}, but wasn't ready for a message after ${timeoutMs / 1000}s`, { run_id: next.id });
 }
 
 /**
@@ -1068,7 +1180,7 @@ export async function resumeSession(runId: number, sessionId: string, o: { prese
  * Reopen a session here. `replacePid`: the process that has it open now (taking it over); it is stopped first, so
  * two agents never write one transcript. Refused when that pid is on a different session.
  */
-export async function resumeAgentSession(o: { agent: string; sessionId: string; cwd?: string; typeName?: string; env?: Record<string, string>; terminal?: string; replacePid?: number; config?: string; presets?: string[]; remoteControl?: boolean }): Promise<RawRun> {
+export async function resumeAgentSession(o: { agent: string; sessionId: string; cwd?: string; typeName?: string; env?: Record<string, string>; terminal?: string; replacePid?: number; config?: string; presets?: string[]; remoteControl?: boolean; extraArgs?: string[]; idleStopSec?: number }): Promise<RawRun> {
   const typeName = o.typeName ?? o.agent;
   const type = getType(typeName);
   if (!JSON.parse(type.resume_args || "[]").length) throw new ApiError(400, `process type "${typeName}" has no resume_args template`);
@@ -1078,7 +1190,7 @@ export async function resumeAgentSession(o: { agent: string; sessionId: string; 
     await stopAndWait(o.replacePid);
   }
   const cwd = o.cwd && existsSync(o.cwd) ? o.cwd : (type.default_cwd || process.env.HOME || "/");
-  const run = await startRun({ typeName, cwd, trigger: "resume", resumeSession: o.sessionId, env: o.env ?? {}, terminal: o.terminal, config: o.config, presets: o.presets, remoteControl: o.remoteControl });
+  const run = await startRun({ typeName, cwd, trigger: "resume", resumeSession: o.sessionId, env: o.env ?? {}, terminal: o.terminal, config: o.config, presets: o.presets, remoteControl: o.remoteControl, extraArgs: o.extraArgs, idleStopSec: o.idleStopSec });
   // Until the agent reports back (claude's hook, codex's index), remember what we asked it to reopen. Codex's is
   // confirmed (or marked failed) once its index shows the thread in use: see findCodexRunSession.
   recordSession(run.id, { session_id: o.sessionId, agent: o.agent, cwd, source: o.agent === "codex" ? "resume requested" : "resume" });

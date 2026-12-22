@@ -348,7 +348,7 @@ $("#dir-close").onclick = () => ddlg.close();
 // ---------------------------------------------------------------- state
 let types = [], workflows = [], targets = [], configs = [], presetInfo = null, dockerInfo = null, selectedRun = null, logOffset = 0, activeTab = "console";
 // Console (session-first working view) state.
-let consoleData = { live: [], headless: [], adoptable: [], ended: [] }, consoleRun = null, railSig = "", paneSig = "";
+let consoleData = { live: [], asleep: [], headless: [], adoptable: [], ended: [] }, consoleRun = null, railSig = "", paneSig = "";
 // The rail shows live sessions or recently ended ones; an ended one opens read-only, with a button to turn it back on.
 let consoleView = localStorage.getItem("ac_console_view") === "ended" ? "ended" : "live", endedRun = null;
 const typeByName = (n) => types.find((t) => t.name === n);
@@ -1594,20 +1594,23 @@ function openSessionLink(id) {
 const loadConsole = guard(async () => {
   consoleData = await get("/console");
   consoleData.live = pinnedFirst(consoleData.live);
+  consoleData.asleep = pinnedFirst(consoleData.asleep ?? []);
   consoleData.ended = pinnedFirst(consoleData.ended);
-  const { live, ended } = consoleData;
+  const { live, asleep, ended } = consoleData, open = [...live, ...asleep];
   noteMeter(live);
   $("#drawer-btn").classList.toggle("alert", live.some((r) => actOf(r) === "waiting_input"));
   if (linkedRun) {
     const id = linkedRun; linkedRun = null;
-    if (live.some((r) => r.id === id)) setConsoleView("live", false);
+    if (open.some((r) => r.id === id)) setConsoleView("live", false);
     else if (ended.some((r) => r.id === id)) { setConsoleView("ended", false); endedRun = ended.find((r) => r.id === id); }
     else { toast(`session #${id} isn't live; showing its run`, true); return openRun(id); }
   }
   endedRun = ended.find((r) => r.id === endedRun?.id) || ended[0] || null;
   // Keep the selected session if it is still live; otherwise the one we last used, else the newest.
   const remembered = Number(localStorage.getItem("ac_console_run") || 0);
-  consoleRun = live.find((r) => r.id === consoleRun?.id) || live.find((r) => r.id === remembered) || live[0] || null;
+  // A session that was woken goes on as another run: follow the conversation.
+  const sid = consoleRun && sessOf(consoleRun)?.session_id;
+  consoleRun = open.find((r) => r.id === consoleRun?.id) || (sid && live.find((r) => sessOf(r)?.session_id === sid)) || open.find((r) => r.id === remembered) || open[0] || null;
   if (consoleRun) localStorage.setItem("ac_console_run", String(consoleRun.id));
   syncConsoleHash();
   renderRail();
@@ -1723,7 +1726,7 @@ const setPinned = (r, pinned) => guard(async () => {
 function pinnable(r, card) {
   const on = Boolean(r.pinned_at);
   return h("div", { class: `rail-slot ${on ? "pinned" : ""}`, "data-key": `run-${r.id}` }, card,
-    h("button", { class: "rail-pin", title: on ? "Unpin" : "Pin to the top", "aria-label": `${on ? "Unpin" : "Pin"} ${runLabel(r)}`, "aria-pressed": String(on), onclick: () => setPinned(r, !on) }));
+    h("button", { class: "rail-pin", title: on ? "Unpin" : "Pin to the top and keep it awake", "aria-label": `${on ? "Unpin" : "Pin"} ${runLabel(r)}`, "aria-pressed": String(on), onclick: () => setPinned(r, !on) }));
 }
 /** With anything pinned, the list reads "Pinned", then the rest under `rest`; with nothing pinned, no headings. */
 function pinGroups(runs, rest, item) {
@@ -1734,8 +1737,8 @@ function pinGroups(runs, rest, item) {
 }
 
 function renderRail() {
-  const { live, headless, adoptable, ended } = consoleData;
-  const sig = JSON.stringify([consoleView, live.map((r) => [r.id, runLabel(r), r.pinned_at]), headless.map((r) => [r.id, runLabel(r)]), adoptable.map((p) => [p.pid, p.session?.session_id || "", p.session?.web_url || "", p.live_run]), ended.map((r) => [r.id, runLabel(r), r.pinned_at])]);
+  const { live, asleep, headless, adoptable, ended } = consoleData;
+  const sig = JSON.stringify([consoleView, asleep.map((r) => [r.id, runLabel(r), r.pinned_at]), live.map((r) => [r.id, runLabel(r), r.pinned_at]), headless.map((r) => [r.id, runLabel(r)]), adoptable.map((p) => [p.pid, p.session?.session_id || "", p.session?.web_url || "", p.live_run]), ended.map((r) => [r.id, runLabel(r), r.pinned_at])]);
   if (sig === railSig) return patchRail();
   railSig = sig;
   if (consoleView === "ended") return fillRail(endedRail());
@@ -1748,6 +1751,12 @@ function renderRail() {
       h("div", { class: "rail-sub dim rail-up" }, railUp(r)),
     ))),
     h("button", { class: "tile-new", "data-key": "new", onclick: () => { drawerPicked(); openStartDialog({ kind: "agent" }); } }, h("span", { "aria-hidden": "true" }, "+"), "Start a session"),
+    asleep.length ? h("div", { class: "rail-head" }, h("span", { title: "idle for a while, so their processes were stopped to free memory; a message wakes them" }, `${asleep.length} asleep`)) : "",
+    ...asleep.map((r) => pinnable(r, h("button", { class: `rail-item tile asleep ${consoleRun?.id === r.id ? "active" : ""}`, "data-asleep": r.id, "aria-current": consoleRun?.id === r.id ? "true" : "false", onclick: () => selectConsoleRun(r) },
+      h("div", { class: "tile-act" }, h("span", { class: "dot" }), h("span", { class: "tile-act-text" }, asleepFor(r))),
+      h("div", { class: "rail-title" }, runLabel(r)),
+      h("div", { class: "rail-sub" }, `${r.type_name} · ${shortCwd(r.cwd)}`),
+    ))),
     headless.length ? h("div", { class: "rail-head" }, h("span", {}, `${headless.length} running · log only`)) : "",
     ...headless.map((r) => h("a", { class: "rail-item flat", "data-key": `run-${r.id}`, href: `#runs/${r.id}`, onclick: (e) => { e.preventDefault(); openRun(r.id); } },
       h("div", { class: "rail-title" }, runLabel(r)),
@@ -1807,6 +1816,45 @@ function endedRail() {
 }
 const endedWhen = (r) => `ended ${r.ended_at ? fmtRel(r.ended_at) : "?"}` + (r.ended_at ? ` · ran ${fmtDur((r.ended_at - r.started_at) / 1000)}` : "") + (r.status && r.status !== "success" ? ` · ${r.status}` : "");
 
+const isAsleep = (r) => Boolean(r?.meta?.asleep) && r.status !== "running";
+const asleepFor = (r) => `asleep · ${fmtDur((Date.now() - (r.meta.asleep || r.ended_at)) / 1000)}`;
+
+/** Show the run a sleeping session goes on as. */
+async function showWoken(id) {
+  selectConsoleRunId(id);
+  setConsoleView("live", false);
+  await loadConsole();
+}
+/** The message box of a sleeping session: sending wakes it, and what's typed is kept if that fails. */
+function wakeForm(r) {
+  const key = `/runs/${r.id}`;
+  const input = h("textarea", { class: "chat-input", rows: 1, placeholder: "Message to wake it…", "aria-label": "message", spellcheck: "true" });
+  const send = h("button", { class: "chat-send primary" }, "Send"), note = h("div", { class: "chat-foot muted", role: "status" }, "Asleep to free memory. Sending a message wakes it.");
+  input.value = Composer.drafts.get(key) || "";
+  const update = () => { send.disabled = input.disabled || !input.value.trim(); input.style.height = "auto"; input.style.height = `${Math.min(input.scrollHeight + 2, 220)}px`; };
+  const submit = async () => {
+    const text = input.value.trim();
+    if (!text || input.disabled) return;
+    input.disabled = true; update();
+    note.textContent = "Waking it up…";
+    try {
+      const res = await call("POST", `${key}/chat/send`, { text });
+      Composer.drafts.delete(key);
+      await showWoken(res.run_id);
+    } catch (e) {
+      // It may be awake and asking something first: go there, with the message still in the box.
+      if (e.data?.run_id) { Composer.drafts.delete(key); Composer.drafts.set(`/runs/${e.data.run_id}`, text); toast(e.message); return showWoken(e.data.run_id); }
+      input.disabled = false; update();
+      note.textContent = `Couldn't wake it: ${e.message}`;
+    }
+  };
+  input.addEventListener("input", () => { Composer.drafts.set(key, input.value); update(); });
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); } });
+  send.onclick = submit;
+  nextFrame(update);
+  return h("div", { class: "chat-compose" }, h("div", { class: "chat-input-row" }, input, send), note);
+}
+
 /** Start an ended session again: reopen its conversation if it has one, else rerun the same command. */
 const turnBackOn = (r) => guard(async () => {
   const s = sessOf(r);
@@ -1827,12 +1875,12 @@ function closeEndedChat() { endedChat?.close(); endedChat = null; }
  * its transcript, else the terminal log saved when it stopped.
  */
 function endedPaneFor(r) {
-  const s = sessOf(r);
+  const s = sessOf(r), asleep = isAsleep(r);
   const tokenQ = token ? `?token=${encodeURIComponent(token)}` : "";
   closeEndedChat();
   let body;
   if (chatable(r) && s?.session_id) {
-    endedChat = new ChatView(`/runs/${r.id}`, { ended: true });
+    endedChat = new ChatView(`/runs/${r.id}`, { ended: true, note: asleep ? " " : "" });
     body = endedChat.root;
     body.id = "ended-chat";
   } else body = h("div", { id: "ended-read", class: "chat" }, h("div", { class: "muted" }, "loading…"));
@@ -1856,18 +1904,20 @@ function endedPaneFor(r) {
       h("div", { class: "pane-id" },
         h("h2", {}, runLabel(r)),
         h("div", { class: "pane-meta muted" },
-          `${r.type_name} · ${shortCwd(r.cwd)}${byWho(r)} · ${endedWhen(r)}`, s?.model ? ` · ${s.model}` : "",
+          `${r.type_name} · ${shortCwd(r.cwd)}${byWho(r)} · ${asleep ? asleepFor(r) : endedWhen(r)}`, s?.model ? ` · ${s.model}` : "",
           s?.session_id ? h("code", { class: "mono", title: s.session_id }, shortId(s.session_id)) : "",
         ),
       ),
       h("div", { class: "row pane-actions" },
-        h("button", { class: "small primary", title: s?.session_id ? `${s.resume_cmd} — in a new terminal here` : "run the same command again", onclick: () => turnBackOn(r) }, "Turn back on"),
+        asleep ? h("button", { class: "small primary", title: "start its process again without sending anything", onclick: (e) => { const b = e.currentTarget; b.disabled = true; guard(async () => { await showWoken((await post(`/runs/${r.id}/wake`)).id); })().finally(() => (b.disabled = false)); } }, "Wake")
+          : h("button", { class: "small primary", title: s?.session_id ? `${s.resume_cmd} — in a new terminal here` : "run the same command again", onclick: () => turnBackOn(r) }, "Turn back on"),
         s?.transcript_path ? h("a", { href: `/api/runs/${r.id}/sessions/${encodeURIComponent(s.session_id)}/transcript${tokenQ}`, target: "_blank" }, h("button", { class: "small" }, "Transcript")) : "",
         h("button", { class: "small", title: "the full run record: command, env, log, sessions", onclick: () => openRun(r.id) }, "Details"),
+        asleep ? h("button", { class: "small", title: "move it to Ended", onclick: () => guard(async () => { await post(`/runs/${r.id}/kill`); await loadConsole(); })() }, "End") : "",
       ),
     ),
     body,
-    endedChat ? "" : h("div", { class: "pane-foot muted" }, "Read-only. Turn it back on to keep going."),
+    asleep ? wakeForm(r) : endedChat ? "" : h("div", { class: "pane-foot muted" }, "Read-only. Turn it back on to keep going."),
   ];
 }
 
@@ -1927,6 +1977,13 @@ function patchRail() {
     const selected = String(endedRun?.id) === el.dataset.ended;
     el.classList.toggle("active", selected);
     el.setAttribute("aria-current", selected ? "true" : "false");
+  }
+  for (const r of consoleData.asleep) {
+    const el = $(`#session-rail [data-asleep="${r.id}"]`);
+    if (!el) continue;
+    el.classList.toggle("active", consoleRun?.id === r.id);
+    el.setAttribute("aria-current", consoleRun?.id === r.id ? "true" : "false");
+    $(".tile-act-text", el).textContent = asleepFor(r);
   }
   for (const r of consoleData.live) {
     const el = $(`#session-rail [data-run="${r.id}"]`);
@@ -2004,8 +2061,14 @@ function renderPane() {
     }
     return;
   }
-  closeEndedChat();
   const r = consoleRun;
+  if (isAsleep(r)) {
+    closeTerm(); closeChat(); syncFull(false);
+    const sig = `asleep:${r.id}`;
+    if (sig !== paneSig) { paneSig = sig; $("#session-pane").replaceChildren(...endedPaneFor(r)); }
+    return;
+  }
+  closeEndedChat();
   const mode = paneMode(r);
   if (!r || r.id !== liveTerm?.runId) closeTerm();
   else if (mode !== "terminal") parkTerm();
@@ -2047,6 +2110,7 @@ function paneFor(r) {
         mode === "terminal" ? h("button", { class: "small", id: "full-btn", title: "hide the top bar and session list, terminal edge to edge (Ctrl+Shift+F)", onclick: () => toggleFull() }, fullLabel()) : "",
         s?.web_url ? "" : remoteControlBtn(r.pid, s, true),
         h("button", { class: "small", title: "the full run record: command, env, log, sessions", onclick: () => openRun(r.id) }, "Details"),
+        s?.agent === "claude" ? h("button", { class: "small", title: "stop its process to free memory; the next message wakes it", onclick: () => guard(async () => { await post(`/runs/${r.id}/sleep`); await loadConsole(); })() }, "Sleep") : "",
         h("button", { class: "small danger", onclick: () => confirmDo(`Stop "${runLabel(r)}" (run #${r.id})?`, async () => { await post(`/runs/${r.id}/kill`); toast("stopped", true); consoleRun = null; railSig = paneSig = ""; loadConsole(); }) }, "Stop"),
       ),
     ),

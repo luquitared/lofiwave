@@ -386,6 +386,11 @@ function kick() { setTimeout(() => tick().catch((e) => console.error("[watches]"
 
 export function startWatches(intervalMs = 5000) {
   idleKeepers.push((runId) => Boolean(db.query("SELECT 1 FROM watches WHERE run_id = ? AND (status IN ('active', 'delivering') OR pending != '') LIMIT 1").get(runId)));
+  idleKeepers.push((runId) => {
+    const run = getRun(runId), path = basename(run.command) === "claude" ? sessionTranscript(run) : null;
+    const st = path ? observe(path) : null;
+    return Boolean(st && hasPendingWork(st));
+  });
   setInterval(() => tick().catch((e) => console.error("[watches]", e)), intervalMs);
   kick();
 }
@@ -485,9 +490,11 @@ type Said = { text: string; at: number; api_error: boolean };
 type Wake = { at: number; wake_at: number; reason: string; seen: boolean };
 export type TranscriptState = {
   offset: number; tasks: Map<string, BgTask>; pending: Map<string, { kind: BgTask["kind"] | "bash"; description: string; at: number }>;
+  /** When each scheduled task (CronCreate, /loop) still on was made. */
+  crons: number[];
   wake: Wake | null; lastPrompt: { text: string; at: number } | null; lastSaid: Said | null; lastAt: number;
 };
-export const newTranscriptState = (): TranscriptState => ({ offset: 0, tasks: new Map(), pending: new Map(), wake: null, lastPrompt: null, lastSaid: null, lastAt: 0 });
+export const newTranscriptState = (): TranscriptState => ({ offset: 0, tasks: new Map(), pending: new Map(), crons: [], wake: null, lastPrompt: null, lastSaid: null, lastAt: 0 });
 
 const FINAL_TASK = /^(completed|failed|killed|stopped|error|expired|timeout|timed_out|cancelled|canceled)$/;
 const textOf = (c: any): string => typeof c === "string" ? c : Array.isArray(c) ? c.map((p: any) => (typeof p === "string" ? p : p?.type === "text" ? p.text ?? "" : "")).join("\n") : "";
@@ -508,6 +515,8 @@ export function feedTranscript(st: TranscriptState, entries: any[]) {
         if (b.name === "Bash") st.pending.set(b.id, { kind: inp.run_in_background ? "shell" : "bash", description: desc, at });
         else if (b.name === "Agent" || b.name === "Task") { if (inp.run_in_background) st.pending.set(b.id, { kind: "agent", description: desc, at }); }
         else if (b.name === "Monitor") st.pending.set(b.id, { kind: "monitor", description: desc, at });
+        else if (b.name === "CronCreate") st.crons.push(at);
+        else if (b.name === "CronDelete") st.crons.pop();
         else if (b.name === "ScheduleWakeup") {
           st.wake = inp.stop ? null : { at, wake_at: at + Number(inp.delaySeconds ?? 0) * 1000, reason: String(inp.reason ?? "").slice(0, 200), seen: false };
         }
@@ -592,6 +601,15 @@ function sessionTranscript(run: RunRow): string | null {
   const s = db.query<{ transcript_path: string; cwd: string }, [number, string]>("SELECT transcript_path, cwd FROM sessions WHERE run_id = ? AND session_id = ?").get(run.id, sid);
   const p = s?.transcript_path || claudeTranscriptPath(sid, s?.cwd || run.cwd);
   return p && existsSync(p) ? p : null;
+}
+
+/** A background agent that never reported back by then is taken as gone; Claude drops scheduled tasks after a week. */
+const LOST_AGENT_MS = 12 * 3600_000, CRON_MS = 7 * 86_400_000;
+/** Something in the session's own process will still wake it: a monitor, a background agent, a scheduled task or wakeup. */
+export function hasPendingWork(st: TranscriptState, t = now()): boolean {
+  if (st.wake && !st.wake.seen && t <= st.wake.wake_at + 180_000) return true;
+  if (st.crons.some((at) => t - at < CRON_MS)) return true;
+  return [...st.tasks.values()].some((x) => !x.ended_at && (x.kind === "monitor" ? !x.expires_at || x.expires_at > t : x.kind === "agent" && t - x.started_at < LOST_AGENT_MS));
 }
 
 const STALE_OUTPUT_MS = 2 * 3600_000;
