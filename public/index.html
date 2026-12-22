@@ -190,6 +190,11 @@ document.getElementById("boot-title").textContent = "Connecting to " + location.
       </table>
     </div>
     <div class="card">
+      <h2>Cloud browsers <small class="muted">optional</small></h2>
+      <p class="muted">Gives agents a Chrome that runs at <a href="https://www.kernel.sh" target="_blank" rel="noopener">Kernel</a> instead of on this machine (<code>lw browser</code>), so they can use websites while you're away. You sign in to a site yourself through a link, and agents get the signed-in browser, not the password. The sign-in is stored at Kernel. Needs a Kernel API key, and Kernel bills browser time to that account.</p>
+      <div id="browsers-card"></div>
+    </div>
+    <div class="card">
       <h2>New sessions</h2>
       <p class="muted">What an interactive session started here opens on this machine's desktop. It always runs in its own tmux session, so you can open it from Sessions or attach with <code>tmux attach</code> whatever you pick. <span id="terminal-mode-note"></span></p>
       <div class="terminal-modes" id="terminal-mode-picker" role="radiogroup" aria-label="New sessions open"></div>

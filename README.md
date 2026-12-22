@@ -547,6 +547,21 @@ Agent runs on this machine (not on a target or in a container) also start with a
 | `GET /api/secrets/scan?refresh=1` | `.env` files and profiles under `KEYS_SCAN_ROOTS`: `{files, roots, scanned_at, groups: [{fingerprint, hint, vars, files: [{file, var, line}], stored}]}`. Cached for 10 minutes |
 | `POST /api/secrets/import` | `{file, var, name?, …}`: store the value lofiwave reads from that file; it never passes through the caller |
 
+### Cloud browsers (optional)
+
+Agents can drive a Chrome that runs at [Kernel](https://www.kernel.sh) instead of on this machine. It is off until you turn it on under *Settings → Cloud browsers* with a Kernel API key (or `lw browser setup <key name>` for one already in *Keys*). Nothing is installed: the server calls Kernel's API, and runs never get the key. Kernel bills browser time to your account; an idle browser goes to standby, and is deleted after 10 minutes unless opened with `--idle`.
+
+```
+lw browser open https://example.com         # prints the page with a ref for every control
+lw browser click <id> e12                   # and fill, select, press, upload, back, goto, read, shot, js
+lw browser login example.com                # a link to a live browser where a person signs in
+lw browser open https://example.com --profile example.com    # signed in
+lw browser view <id>                        # a link to watch it live (--control: and take over)
+lw browser close <id>
+```
+
+`--no-submit` (or `LW_BROWSER_NO_SUBMIT=1` in a run's environment) opens a browser that refuses to click anything whose real label submits, pays or agrees, and refuses Enter and scripts. It is a safety net for unattended runs, not a sandbox: labels in other languages, or a site that saves as you type, get past it. A sign-in is a Kernel browser profile: its cookies are stored there until you forget it (*Settings*, or `lw browser logins --forget <profile>`), and agents can't read or drive the browser while someone is signing in. The routes are under `/api/browsers`; `GET /api` lists them.
+
 ### Conversation search (ccx)
 
 [ccx](https://github.com/luquitared/ccx) is a full-text index of every Claude Code conversation on a machine. lofiwave uses the ccx you have (`CCX_BIN`, `ccx` on the PATH, or bun's global bin); on a machine with none, it clones ccx into `DATA_DIR/ccx` on start, keeps that copy up to date on later starts (fast-forward only), and puts a `ccx` command next to `lw` in `DATA_DIR/bin`, so every run has it. `LOFIWAVE_CCX=off` turns that off; `CCX_REPO` installs from another URL. These search this machine's conversations from another one, and say whose each is. On the other machine: `ccx remote add <name> <this console's URL> --token <an API key>`, then `ccx search "<query>" -m <name>` and `--user <name>`.

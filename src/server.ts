@@ -34,6 +34,7 @@ import { insidePath, listDir, writeFiles, decodeContent, extractInto, archiveOf,
 import { registerLw } from "./lw";
 import { createWatch, listWatches, getWatchOut, cancelWatch, fireWatch, watchStats, watching, startWatches, type WatchInput } from "./watches";
 import { setSetting, terminalMode, envTerminal, isTerminalMode, TERMINAL_MODES } from "./settings";
+import { browsersOut, setupBrowsers, openBrowser, closeBrowser, viewUrl, screenshot, act, logins, startLogin, forgetLogin, type Act } from "./browsers";
 import { listSecrets, createSecret, updateSecret, deleteSecret, readValue, secretDetail, scanOut, importFound, suggestName, type Who } from "./secrets";
 
 const PUBLIC_DIR = join(config.root, "public");
@@ -397,6 +398,48 @@ route("DELETE", "/api/secrets/:name", (_r, p) => { deleteSecret(p.name); return 
 route("POST", "/api/secrets/:name/value", async (req, p) => {
   const b = await body(req).catch(() => ({}));
   return json(readValue(p.name, typeof b.use === "string" ? b.use : "reveal", keyUser(req), typeof b.detail === "string" ? b.detail : ""));
+});
+
+// ---- cloud browsers (optional, src/browsers.ts; `lw browser` in a run). Off until a Kernel key is picked.
+route("GET", "/api/browsers", async (req) => json(await browsersOut(keyUser(req))));
+/** {key: "name in Keys"}, or {value: "sk_…"} to save a new key as `kernel` first; {key: null} turns it off. */
+route("PUT", "/api/browsers/setup", async (req) => {
+  const b = await body(req), who = keyUser(req);
+  if (b.key === null) await setupBrowsers(null, who);
+  else if (b.value !== undefined) {
+    const name = suggestName("kernel");
+    createSecret({ name, value: str(b.value, "value", { required: true }).trim(), env: "KERNEL_API_KEY", service: "kernel.sh", note: "Cloud browsers (lw browser)" }, who);
+    try { await setupBrowsers(name, who); } catch (e) { deleteSecret(name); throw e; }
+  } else await setupBrowsers(str(b.key, "key", { required: true }), who);
+  return json(await browsersOut(who));
+});
+route("POST", "/api/browsers", async (req) => {
+  const b = await body(req);
+  return json(await openBrowser({ url: str(b.url, "url", { required: true }), profile: str(b.profile, "profile") || undefined, no_submit: b.no_submit === true, idle_sec: b.idle_sec === undefined ? undefined : int(String(b.idle_sec), "idle_sec", 600) }, keyUser(req)), 201);
+});
+route("GET", "/api/browsers/logins", async (req) => json(await logins(keyUser(req))));
+route("POST", "/api/browsers/logins", async (req) => {
+  const b = await body(req);
+  return json(await startLogin({ url: str(b.url, "url", { required: true }), profile: str(b.profile, "profile") || undefined }, keyUser(req)));
+});
+route("DELETE", "/api/browsers/logins/:profile", async (req, p) => { await forgetLogin(p.profile, keyUser(req)); return json({ ok: true }); });
+route("DELETE", "/api/browsers/:id", async (req, p) => { await closeBrowser(p.id, keyUser(req)); return json({ ok: true }); });
+route("POST", "/api/browsers/:id/view", async (req, p) => {
+  const b = await body(req);
+  return json(await viewUrl(p.id, b.control === true, Math.min(Math.max(int(String(b.ttl_sec ?? 3600), "ttl_sec", 3600), 60), 259_200), keyUser(req)));
+});
+route("POST", "/api/browsers/:id/screenshot", async (req, p) => new Response(await screenshot(p.id, keyUser(req)), { headers: { "content-type": "image/png", "cache-control": "no-store" } }));
+/** One step on the page: {do: goto|read|back|click|fill|select|press|upload|js, …}. Answers with the page after it. */
+route("POST", "/api/browsers/:id/act", async (req, p) => {
+  const b = await body(req), need = (k: string) => str(b[k], k, { required: true });
+  const steps: Record<string, () => Act> = {
+    goto: () => ({ do: "goto", url: need("url") }), read: () => ({ do: "read" }), back: () => ({ do: "back" }), click: () => ({ do: "click", ref: need("ref") }),
+    fill: () => ({ do: "fill", ref: need("ref"), text: str(b.text, "text") }), select: () => ({ do: "select", ref: need("ref"), text: need("text") }),
+    press: () => ({ do: "press", key: need("key") }), js: () => ({ do: "js", code: need("code") }),
+    upload: () => ({ do: "upload", ref: need("ref"), name: need("name"), data: new Uint8Array(Buffer.from(need("data"), "base64")) }),
+  };
+  if (!Object.hasOwn(steps, b.do)) throw new ApiError(400, `do must be one of ${Object.keys(steps).join(", ")}`);
+  return json(await act(p.id, steps[b.do](), keyUser(req)));
 });
 
 // ---- paths (recent working directories + filesystem completion, for the UI's path picker)

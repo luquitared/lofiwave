@@ -1391,7 +1391,31 @@ const loadTerminalMode = guard(async () => {
   renderTerminalMode(s);
 });
 
+// ---------------------------------------------------------------- cloud browsers (Settings; src/browsers.ts)
+const loadBrowsers = guard(async () => {
+  const s = await get("/browsers");
+  const setup = (b) => guard(async () => { await put("/browsers/setup", b); toast(b.key === null ? "off" : "cloud browsers are on", true); loadBrowsers(); })();
+  if (!s.on) {
+    const form = h("form", { class: "row", onsubmit: (e) => { e.preventDefault(); setup({ value: form.elements.key.value.trim() }); } },
+      h("input", { name: "key", type: "password", autocomplete: "off", required: true, placeholder: "Kernel API key", "aria-label": "Kernel API key" }), h("button", { class: "small primary" }, "Save and turn on"));
+    $("#browsers-card").replaceChildren(...s.keys.map((k) => h("button", { class: "small primary", onclick: () => setup({ key: k }) }, `Turn on with "${k}" from Keys`)), s.keys.length ? "" : form);
+    return;
+  }
+  const signins = await get("/browsers/logins").catch(() => []);
+  const view = (b) => guard(async () => { const w = window.open("", "_blank"); try { const v = await post(`/browsers/${b.id}/view`, { control: true }); if (w) { w.opener = null; w.location = v.url; } } catch (e) { w?.close(); throw e; } })();
+  $("#browsers-card").replaceChildren(
+    h("p", {}, "On, with the key ", h("b", {}, s.key), ". ", h("button", { class: "small", onclick: () => setup({ key: null }) }, "Turn off")),
+    s.error ? h("p", { class: "error" }, s.error) : "",
+    h("table", {}, h("tbody", {}, ...s.browsers.map((b) => h("tr", {},
+      h("td", { class: "mono" }, b.id), h("td", {}, [b.run && `run ${b.run}`, b.profile, b.no_submit && "can't submit", b.login && "someone is signing in"].filter(Boolean).join(" · ")),
+      h("td", { class: "row" }, b.login ? "" : h("button", { class: "small", onclick: () => view(b) }, "Watch"), h("button", { class: "small danger", onclick: () => guard(async () => { await del(`/browsers/${b.id}`); loadBrowsers(); })() }, "Close")))),
+      ...signins.map((l) => h("tr", {}, h("td", {}, l.profile), h("td", { class: "muted" }, "saved sign-in"),
+        h("td", { class: "row" }, h("button", { class: "small danger", onclick: () => confirmDo(`Forget the sign-in for ${l.profile}?`, async () => { await del(`/browsers/logins/${encodeURIComponent(l.profile)}`); loadBrowsers(); }) }, "Forget")))))),
+    s.browsers.length || signins.length || s.error ? "" : h("p", { class: "muted" }, "No browsers open."));
+});
+
 function renderSettings() {
+  loadBrowsers();
   loadTargets();
   loadPresets();
   loadConfigs();

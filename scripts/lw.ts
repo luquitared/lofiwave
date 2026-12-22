@@ -6,6 +6,7 @@
 import { keysCommand, KEYS_HELP } from "./lw-keys";
 import { SESSION_COMMANDS, SESSIONS_HELP } from "./lw-sessions";
 import { watchCommand, WATCH_HELP } from "./lw-watch";
+import { browserCommand, BROWSER_HELP } from "./lw-browser";
 import { presetsCommand, restartCommand, PRESETS_HELP } from "./lw-presets";
 
 const HELP = `lw: lofiwave from the command line
@@ -13,7 +14,8 @@ const HELP = `lw: lofiwave from the command line
 ${SESSIONS_HELP}
 ${KEYS_HELP}
 ${WATCH_HELP}
-${PRESETS_HELP}`;
+${PRESETS_HELP}
+${BROWSER_HELP}`;
 
 const [cmd, ...rest] = process.argv.slice(2);
 switch (cmd) {
@@ -25,6 +27,9 @@ switch (cmd) {
     break;
   case "watch": case "watches":
     await watchCommand(rest);
+    break;
+  case "browser": case "browsers":
+    await browserCommand(rest);
     break;
   case "presets": case "preset":
     await presetsCommand(rest);
