@@ -75,17 +75,50 @@ export async function listOsProcesses(): Promise<OsProcess[]> {
   return isWin ? listWindows() : listUnix();
 }
 
-/** Best-effort working directory lookup for one pid. */
-export async function cwdOf(pid: number): Promise<string | null> {
+/** The folders in `lsof -Fpn` output: a `p<pid>` line, then that process's `n<path>`. */
+export function parseLsofCwds(out: string): Map<number, string> {
+  const cwds = new Map<number, string>();
+  let pid = 0;
+  for (const line of out.split("\n")) {
+    if (line[0] === "p") pid = Number(line.slice(1));
+    else if (line[0] === "n" && pid) cwds.set(pid, line.slice(1));
+  }
+  return cwds;
+}
+
+/** How long a process's folder is remembered: the console polls every few seconds, and agents rarely move. */
+const CWD_TTL_MS = 30_000;
+const cwdCache = new Map<number, { cwd: string | null; at: number }>();
+
+/**
+ * Best-effort working directories. On a Mac, one `lsof` answers for all of them: spawning blocks the server's event
+ * loop, and one per process (every MCP server under every session) froze it for about a second on each poll.
+ */
+export async function cwdsOf(procs: Pick<OsProcess, "pid" | "elapsedSec">[]): Promise<Map<number, string | null>> {
+  const t = Date.now(), out = new Map<number, string | null>(), ask: number[] = [];
+  for (const [pid, c] of cwdCache) if (t - c.at >= CWD_TTL_MS) cwdCache.delete(pid);
+  for (const p of procs) {
+    const c = cwdCache.get(p.pid);
+    // Started after it was cached (ps gives whole seconds): another process that got the same pid.
+    if (c && p.elapsedSec !== null && (p.elapsedSec + 1) * 1000 >= t - c.at) out.set(p.pid, c.cwd);
+    else ask.push(p.pid);
+  }
+  if (!ask.length) return out;
+  let found = new Map<number, string>();
   try {
-    if (process.platform === "linux") return readlinkSync(`/proc/${pid}/cwd`);
-    if (isMac) {
-      const out = await run(["lsof", "-a", "-p", String(pid), "-d", "cwd", "-Fn"]);
-      const line = out.split("\n").find((l) => l.startsWith("n"));
-      return line ? line.slice(1) : null;
+    if (process.platform === "linux") {
+      for (const pid of ask) { try { found.set(pid, readlinkSync(`/proc/${pid}/cwd`)); } catch { /* permission denied or gone */ } }
+    } else if (isMac) {
+      // It exits 1 when any of the pids is gone, and still prints the rest.
+      found = parseLsofCwds(await run(["lsof", "-a", "-p", ask.join(","), "-d", "cwd", "-Fpn"]));
     }
-  } catch { /* permission denied or gone */ }
-  return null;
+  } catch { /* no lsof */ }
+  for (const pid of ask) {
+    const cwd = found.get(pid) ?? null;
+    out.set(pid, cwd);
+    cwdCache.set(pid, { cwd, at: t });
+  }
+  return out;
 }
 
 export function pidAlive(pid: number): boolean {

@@ -48,9 +48,31 @@ export function windowAt(id: string, used: number, minutes: number | null, reset
 
 db.exec(`CREATE TABLE IF NOT EXISTS plan_limits (agent TEXT PRIMARY KEY, data TEXT NOT NULL, at INTEGER NOT NULL)`);
 
-/** From the statusline hook: keep the newest rate limits any claude run reported (resets_at is in seconds). */
-export function recordClaudeLimits(limits: Record<string, { used_percentage: number; resets_at: number }>) {
+type ClaudeWindows = Record<string, { used_percentage: number; resets_at: number }>;
+
+/** Reset times this close (seconds) are the same window. */
+const SAME_WINDOW_SEC = 300;
+
+/**
+ * From the statusline hook: the plan's limits as a claude run reported them (resets_at is in seconds). `fresh`: the
+ * run has just made a request, so its numbers replace what's kept. Otherwise it may be an idle session repeating old
+ * ones, and a window only counts if it is later than the one kept, or the same one with more used.
+ */
+export function recordClaudeLimits(limits: ClaudeWindows, fresh = true) {
   if (!Object.keys(limits).length) return;
+  if (!fresh) {
+    const row = db.query<{ data: string }, []>("SELECT data FROM plan_limits WHERE agent = 'claude'").get();
+    let kept: ClaudeWindows = {};
+    try { kept = JSON.parse(row?.data ?? "{}"); } catch { /* unreadable: start over */ }
+    const newer = Object.entries(limits).filter(([k, v]) => {
+      const old = kept[k];
+      if (!old) return true;
+      const later = v.resets_at - old.resets_at;
+      return Math.abs(later) <= SAME_WINDOW_SEC ? v.used_percentage > old.used_percentage : later > 0;
+    });
+    if (!newer.length) return;
+    limits = { ...kept, ...Object.fromEntries(newer) };
+  }
   db.query("INSERT INTO plan_limits (agent, data, at) VALUES ('claude', ?, ?) ON CONFLICT(agent) DO UPDATE SET data = excluded.data, at = excluded.at")
     .run(JSON.stringify(limits), now());
 }
@@ -58,7 +80,7 @@ export function recordClaudeLimits(limits: Record<string, { used_percentage: num
 export function claudeLimits(t = now()): AgentLimits {
   const row = db.query<{ data: string; at: number }, []>("SELECT data, at FROM plan_limits WHERE agent = 'claude'").get();
   if (!row) return null;
-  let limits: Record<string, { used_percentage: number; resets_at: number }> = {};
+  let limits: ClaudeWindows = {};
   try { limits = JSON.parse(row.data); } catch { return null; }
   const order = (k: string) => (k === "five_hour" ? 0 : k === "seven_day" ? 1 : 2);
   const windows = Object.entries(limits).sort(([a], [b]) => order(a) - order(b) || a.localeCompare(b))
