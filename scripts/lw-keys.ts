@@ -6,7 +6,7 @@
 import { existsSync, readFileSync, writeFileSync, chmodSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 
-const URL_ = (process.env.AGENT_CONSOLE_URL || process.env.LW_DEFAULT_URL || "http://127.0.0.1:7770").replace(/\/+$/, "");
+export const URL_ = (process.env.AGENT_CONSOLE_URL || process.env.LW_DEFAULT_URL || "http://127.0.0.1:7770").replace(/\/+$/, "");
 const RUN = process.env.AGENT_CONSOLE_RUN_ID || "";
 
 /** The run's token, or (in your own terminal, through the DATA_DIR/bin/lw shim) the console's token file. */

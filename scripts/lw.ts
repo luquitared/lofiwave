@@ -4,11 +4,13 @@
  * that started the run with the run's own environment; in your own terminal, link the shim onto your PATH.
  */
 import { keysCommand, KEYS_HELP } from "./lw-keys";
+import { SESSION_COMMANDS, SESSIONS_HELP } from "./lw-sessions";
 import { watchCommand, WATCH_HELP } from "./lw-watch";
 import { presetsCommand, restartCommand, PRESETS_HELP } from "./lw-presets";
 
 const HELP = `lw: lofiwave from the command line
 
+${SESSIONS_HELP}
 ${KEYS_HELP}
 ${WATCH_HELP}
 ${PRESETS_HELP}`;
@@ -29,6 +31,9 @@ switch (cmd) {
     break;
   case "restart":
     await restartCommand(rest);
+    break;
+  case "ls": case "start": case "send": case "wait": case "log": case "stop": case "open":
+    await SESSION_COMMANDS[cmd](rest);
     break;
   default:
     console.error(`lw: unknown command "${cmd}" (lw help)`);
