@@ -65,3 +65,18 @@ test("claude: keeps the newest statusline limits, session first", () => {
   recordClaudeLimits({});
   expect(claudeLimits(T)!.windows).toHaveLength(2);
 });
+
+test("claude: an idle session's old numbers don't replace newer ones; a fresh report always does", () => {
+  const at = T / 1000 + 3600, used = () => Object.fromEntries(claudeLimits(T)!.windows.map((w) => [w.id, w.used_percent]));
+  recordClaudeLimits({ seven_day: { used_percentage: 63, resets_at: at } });
+  recordClaudeLimits({ seven_day: { used_percentage: 20, resets_at: at + 1 } }, false);
+  expect(used()).toEqual({ seven_day: 63 });
+  recordClaudeLimits({ seven_day: { used_percentage: 90, resets_at: at - 7 * 86400 } }, false); // last week's
+  expect(used()).toEqual({ seven_day: 63 });
+  recordClaudeLimits({ seven_day: { used_percentage: 64, resets_at: at }, five_hour: { used_percentage: 5, resets_at: at } }, false);
+  expect(used()).toEqual({ seven_day: 64, five_hour: 5 });
+  recordClaudeLimits({ seven_day: { used_percentage: 1, resets_at: at + 7 * 86400 } }, false); // the next week
+  expect(used()).toEqual({ seven_day: 1, five_hour: 5 });
+  recordClaudeLimits({ seven_day: { used_percentage: 0, resets_at: at + 7 * 86400 } }); // a request says so
+  expect(used()).toEqual({ seven_day: 0 });
+});
