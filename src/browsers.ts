@@ -126,6 +126,18 @@ export async function viewUrl(id: string, control: boolean, ttlSec: number, who:
   return { url: v.url as string, expires_at: v.expires_at ?? null, control };
 }
 
+/**
+ * Where a CDP client (agent-browser, through `lw browser agent-browser`) connects. The address is a credential for this
+ * one browser, not the API key. Over CDP nothing checks what is clicked, so a no-submit browser doesn't give it out.
+ */
+export async function cdpUrl(id: string, who: Who) {
+  const key = keyValue(who, "agent-browser");
+  if ((await owned(id, key)).no_submit) throw new ApiError(403, "this browser may not submit, and agent-browser would get around that: use lw browser click, fill and select");
+  const b: any = await (await kernel("GET", `/browsers/${id}`, undefined, key)).json();
+  if (!b.cdp_ws_url) throw new ApiError(502, "Kernel gave no address to connect to");
+  return { url: b.cdp_ws_url as string };
+}
+
 export async function screenshot(id: string, who: Who) {
   const key = keyValue(who, "screenshot");
   await owned(id, key);

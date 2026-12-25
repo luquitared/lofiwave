@@ -34,7 +34,7 @@ import { insidePath, listDir, writeFiles, decodeContent, extractInto, archiveOf,
 import { registerLw } from "./lw";
 import { createWatch, listWatches, getWatchOut, cancelWatch, fireWatch, watchStats, watching, startWatches, type WatchInput } from "./watches";
 import { setSetting, terminalMode, envTerminal, isTerminalMode, TERMINAL_MODES } from "./settings";
-import { browsersOut, setupBrowsers, openBrowser, closeBrowser, viewUrl, screenshot, act, logins, startLogin, forgetLogin, type Act } from "./browsers";
+import { browsersOut, setupBrowsers, openBrowser, closeBrowser, viewUrl, cdpUrl, screenshot, act, logins, startLogin, forgetLogin, type Act } from "./browsers";
 import { listSecrets, createSecret, updateSecret, deleteSecret, readValue, secretDetail, scanOut, importFound, suggestName, type Who } from "./secrets";
 
 const PUBLIC_DIR = join(config.root, "public");
@@ -428,6 +428,7 @@ route("POST", "/api/browsers/:id/view", async (req, p) => {
   const b = await body(req);
   return json(await viewUrl(p.id, b.control === true, Math.min(Math.max(int(String(b.ttl_sec ?? 3600), "ttl_sec", 3600), 60), 259_200), keyUser(req)));
 });
+route("POST", "/api/browsers/:id/cdp", async (req, p) => json(await cdpUrl(p.id, keyUser(req))));
 route("POST", "/api/browsers/:id/screenshot", async (req, p) => new Response(await screenshot(p.id, keyUser(req)), { headers: { "content-type": "image/png", "cache-control": "no-store" } }));
 /** One step on the page: {do: goto|read|back|click|fill|select|press|upload|js, …}. Answers with the page after it. */
 route("POST", "/api/browsers/:id/act", async (req, p) => {
