@@ -2649,6 +2649,17 @@ function renderStats() {
   }
   $("#stats-people tbody").replaceChildren(...(rows.length ? rows : [h("tr", {}, h("td", { colspan: "6", class: "muted" }, `No messages in the last ${span}.`))]));
 
+  $("#stats-models tbody").replaceChildren(...(s.models.length ? s.models.map((m) => h("tr", {},
+    h("td", { class: "mono" }, m.model || "?"),
+    h("td", { "data-l": "agent" }, m.agent),
+    h("td", { "data-l": "sessions" }, String(m.sessions)),
+    h("td", { "data-l": "calls" }, m.calls.toLocaleString()),
+    h("td", { "data-l": "tokens", title: tokTitle(m.tokens) }, fmtTok(m.tokens.total)),
+    h("td", { "data-l": "output" }, fmtTok(m.tokens.output)),
+    h("td", { "data-l": "est. cost", title: m.cost_usd === null ? "Not recorded in the agent's transcripts" : "The agent's own estimate, from its price list" },
+      m.cost_usd === null ? h("span", { class: "muted" }, "–") : m.cost_usd < 0.01 ? "<$0.01" : `$${m.cost_usd.toFixed(2)}`),
+    h("td", { "data-l": "last" }, fmtRel(m.last_at)))) : [h("tr", {}, h("td", { colspan: "8", class: "muted" }, `No tokens used in the last ${span}.`))]));
+
   const folderCell = (cwd) => h("td", { "data-l": "folder", class: "mono trunc", title: cwd }, cwd.replace(/^\/(home|Users)\/[^/]+/, "~"));
   const peopleCell = (ps) => h("td", { "data-l": "people" }, ps.length ? ps.join(", ") : h("span", { class: "muted" }, "–"));
   $("#stats-sessions tbody").replaceChildren(...(s.sessions.length ? s.sessions.map((x) => h("tr", { class: x.run_id ? "clickable" : "", title: x.run_id ? "Open this session" : "Not started from lofiwave", onclick: x.run_id ? () => openSessionLink(x.run_id) : undefined },
@@ -2657,7 +2668,7 @@ function renderStats() {
     h("td", { "data-l": "messages" }, String(x.messages)),
     h("td", { "data-l": "tokens", title: tokTitle(x.tokens) }, fmtTok(x.tokens.total)),
     h("td", { "data-l": "output" }, fmtTok(x.tokens.output)),
-    h("td", { "data-l": "last" }, fmtRel(x.last_at)))) : [h("tr", {}, h("td", { colspan: "7", class: "muted" }, "No Claude sessions used tokens in this window."))]));
+    h("td", { "data-l": "last" }, fmtRel(x.last_at)))) : [h("tr", {}, h("td", { colspan: "7", class: "muted" }, "No sessions used tokens in this window."))]));
   $("#stats-folders tbody").replaceChildren(...(s.folders.length ? s.folders.map((f) => h("tr", {},
     folderCell(f.cwd),
     h("td", { "data-l": "sessions" }, String(f.sessions)), peopleCell(f.people),
@@ -2668,7 +2679,7 @@ function renderStats() {
 }
 function statsMessages(list, p) {
   if (!list) return h("p", { class: "muted" }, "Loading…");
-  if (!list.length) return h("p", { class: "muted" }, p.person ? "Nothing sent from lofiwave in this window." : "These came from sessions lofiwave didn't start or watch; their text isn't recorded here.");
+  if (!list.length) return h("p", { class: "muted" }, p.person ? "Nothing sent from lofiwave in this window." : "These came from pi, or from sessions lofiwave didn't start or watch; their text isn't recorded here.");
   return h("ol", { class: "stats-msgs" }, ...list.map((m) => h("li", { class: m.run_id ? "clickable" : "", onclick: (e) => { e.stopPropagation(); if (m.run_id) openSessionLink(m.run_id); } },
     h("div", { class: "stats-msg-meta muted" }, fmtTime(m.at), m.via ? ` · ${VIA[m.via] ?? m.via}` : "", " · ", h("span", { class: "mono" }, m.cwd.replace(/^\/(home|Users)\/[^/]+/, "~")),
       h("span", { class: "stats-msg-tok", title: tokTitle(m.tokens) }, m.tokens.total ? `${fmtTok(m.tokens.total)} tokens` : "")),

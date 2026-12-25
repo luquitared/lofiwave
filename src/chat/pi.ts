@@ -39,6 +39,17 @@ export function piSessionPath(sessionId: string, cwd = ""): string {
   return existsSync(root) ? find(ls(root).map((d) => join(root, d))) : "";
 }
 
+/** Every session file on this machine: [path, session id]. */
+export function piSessionFiles(): [string, string][] {
+  const root = sessionsDir(), out: [string, string][] = [];
+  const ls = (d: string) => { try { return readdirSync(d); } catch { return []; } };
+  for (const d of ls(root)) for (const f of ls(join(root, d))) {
+    const id = /^[^_]+_(.+)\.jsonl$/.exec(f)?.[1];
+    if (id) out.push([join(root, d, f), id]);
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------- lines
 
 const ts = (e: any, m?: any) => (typeof e.timestamp === "string" ? e.timestamp : typeof m?.timestamp === "number" ? new Date(m.timestamp).toISOString() : "");

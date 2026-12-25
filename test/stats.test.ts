@@ -1,4 +1,4 @@
-// Advanced → Stats: who sent each prompt, and tokens per person, session and folder from transcripts.
+// Advanced → Stats: who sent each prompt, and tokens per person, session and folder from Claude transcripts and pi sessions.
 import { test, expect } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync, appendFileSync } from "node:fs";
 import { join } from "node:path";
@@ -7,6 +7,8 @@ import { tmpdir } from "node:os";
 const tmp = mkdtempSync(join(tmpdir(), "lofiwave-statstest-"));
 process.env.DATA_DIR = join(tmp, "data");
 process.env.CLAUDE_CONFIG_DIR = join(tmp, "claude");
+process.env.PI_CODING_AGENT_DIR = join(tmp, "pi");
+delete process.env.PI_CODING_AGENT_SESSION_DIR;
 const { db } = await import("../src/db");
 const { noteSender, recordTurn, stats, sentMessages, personOf } = await import("../src/stats");
 const { indexTokens } = await import("../src/tokens");
@@ -87,4 +89,45 @@ test("senders, messages and tokens per person, session and folder", async () => 
   await indexTokens();
   expect(stats(7, T).people.find((p) => p.person === "")!.tokens.output).toBe(504);
   expect(stats(1, T + 48 * H).people).toEqual([]); // nothing in the last day two days later
+});
+
+// pi: weeks after the Claude sessions above, so a 7-day window has only these.
+const P = Date.parse("2026-12-21T12:00:00Z");
+const piHeader = (id: string, cwd: string) => JSON.stringify({ type: "session", version: 3, id, timestamp: iso(P - 60 * M), cwd });
+const piUser = (id: string, at: number, text: string) => JSON.stringify({ type: "message", id, parentId: null, timestamp: iso(at), message: { role: "user", content: [{ type: "text", text }] } });
+const piCall = (id: string, at: number, model: string, u: [number, number, number, number], total: number) => JSON.stringify({
+  type: "message", id, parentId: null, timestamp: iso(at),
+  message: { role: "assistant", content: [{ type: "text", text: "ok" }], provider: "google-vertex", model, usage: { input: u[0], output: u[1], cacheRead: u[2], cacheWrite: u[3], cost: { total } } },
+});
+
+test("pi sessions count toward models, sessions and folders, once each", async () => {
+  const dir = join(tmp, "pi", "sessions", "--home-a-site--");
+  mkdirSync(dir, { recursive: true });
+  const shared = [piUser("u1", P - 50 * M, "build the page"), piCall("c1", P - 49 * M, "gemini-4-neon", [100, 10, 1000, 0], 0.25)];
+  const s1 = join(dir, "2026-12-21T11-00-00-000Z_pi1.jsonl");
+  writeFileSync(s1, [
+    piHeader("pi1", "/home/a/site"), ...shared,
+    piCall("c2", P - 48 * M, "gemini-4-neon", [0, 0, 0, 0], 0), // a failed request
+    piCall("c3", P - 47 * M, "local-model", [7, 3, 0, 0], 0),    // no price known
+    "",
+  ].join("\n"));
+  // A fork copies its parent's entries. Another session happens to reuse a short entry id.
+  writeFileSync(join(dir, "2026-12-21T11-20-00-000Z_pi2.jsonl"), [piHeader("pi2", "/home/a/site"), ...shared, ""].join("\n"));
+  writeFileSync(join(dir, "2026-12-21T11-30-00-000Z_pi3.jsonl"), [piHeader("pi3", "/home/a/site"), piUser("u1", P - 30 * M, "other"), piCall("c1", P - 29 * M, "gemini-4-neon", [1, 1, 0, 0], 0.5), ""].join("\n"));
+
+  await indexTokens();
+  let s = stats(7, P);
+  expect(s.models).toMatchObject([
+    { agent: "pi", model: "gemini-4-neon", calls: 2, sessions: 2, cost_usd: 0.75, tokens: { input: 101, output: 11, cache_read: 1000, cache_write: 0, total: 1112 } },
+    { agent: "pi", model: "local-model", calls: 1, cost_usd: null, tokens: { total: 10 } },
+  ]);
+  expect(s.folders).toMatchObject([{ cwd: "/home/a/site", sessions: 2, messages: 2, tokens: { total: 1122 } }]);
+  expect(s.sessions.find((x) => x.session_id === "pi1")).toMatchObject({ title: "build the page", messages: 1, tokens: { total: 1120 } });
+
+  // The next pass reads only what was added, still under the prompt before it; /name renames the session.
+  appendFileSync(s1, [piCall("c4", P - 10 * M, "gemini-4-neon", [0, 5, 0, 0], 0.25), JSON.stringify({ type: "session_info", id: "i1", timestamp: iso(P), name: "Landing page" }), ""].join("\n"));
+  await indexTokens();
+  s = stats(7, P);
+  expect(s.models[0]).toMatchObject({ calls: 3, cost_usd: 1, tokens: { output: 16 } });
+  expect(s.sessions.find((x) => x.session_id === "pi1")).toMatchObject({ title: "Landing page", messages: 1, tokens: { total: 1125 } });
 });

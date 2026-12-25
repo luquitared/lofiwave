@@ -237,6 +237,11 @@ document.getElementById("boot-title").textContent = "Connecting to " + location.
       <thead><tr><th>Person</th><th>Messages</th><th>Tokens</th><th>Output</th><th>Sessions</th><th>Last message</th></tr></thead>
       <tbody></tbody>
     </table>
+    <h3 class="section-title">Models <span class="muted">by tokens</span></h3>
+    <table id="stats-models" class="stats-table">
+      <thead><tr><th>Model</th><th>Agent</th><th>Sessions</th><th>Calls</th><th>Tokens</th><th>Output</th><th>Est. cost</th><th>Last active</th></tr></thead>
+      <tbody></tbody>
+    </table>
     <h3 class="section-title">Sessions <span class="muted">by tokens</span></h3>
     <table id="stats-sessions" class="stats-table">
       <thead><tr><th>Session</th><th>Folder</th><th>People</th><th>Messages</th><th>Tokens</th><th>Output</th><th>Last active</th></tr></thead>
@@ -247,7 +252,7 @@ document.getElementById("boot-title").textContent = "Connecting to " + location.
       <thead><tr><th>Folder</th><th>Sessions</th><th>People</th><th>Messages</th><th>Tokens</th><th>Output</th><th>Last active</th></tr></thead>
       <tbody></tbody>
     </table>
-    <p class="muted sys-note">A message counts for whoever sent it from lofiwave: the chat view, the browser terminal (whoever pressed Enter) or the API. Messages typed where lofiwave can't see who (an ssh or tmux attach, Claude's remote control) and those from before this was tracked are under <i>No known sender</i>. Tokens come from Claude's transcripts on this machine, subagents included, for every Claude session here, lofiwave's or not: input, cache writes, cache reads and output. Output is what the model wrote.</p>
+    <p class="muted sys-note">A message counts for whoever sent it from lofiwave: the chat view, the browser terminal (whoever pressed Enter) or the API. Messages typed where lofiwave can't see who (an ssh or tmux attach, Claude's remote control), those from before this was tracked and everything sent to pi are under <i>No known sender</i>. Tokens come from Claude's transcripts (subagents included) and pi's session files, for every session of theirs on this machine, lofiwave's or not: input, cache writes, cache reads and output. Output is what the model wrote. The estimated cost is pi's own, from the prices in its model list, not what you were billed; Claude's transcripts don't have one.</p>
   </section>
 
   <section id="tab-runs" class="tab">

@@ -893,6 +893,7 @@ tr.stats-msgs-row, tr.stats-msgs-row:hover { background:var(--sunken); }
 .stats-msg-text { font-size:13px; white-space:pre-wrap; overflow-wrap:anywhere; display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }
 @media (max-width:900px) { .stats-num { min-width:0; } .stats-table td.stats-who { flex-basis:100%; } }
 #stats-sessions th:first-child, #stats-folders th:first-child { width:30%; }
+#stats-models th:first-child { width:24%; }
 #stats-sessions td.trunc, #stats-folders td.trunc { max-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 @media (max-width:900px) { #stats-sessions td.trunc, #stats-folders td.trunc { max-width:none; } }
 

@@ -227,7 +227,7 @@ if (!turnCols.has("sent_by")) db.exec("ALTER TABLE turns ADD COLUMN sent_by TEXT
 if (!turnCols.has("via")) db.exec("ALTER TABLE turns ADD COLUMN via TEXT NOT NULL DEFAULT ''");
 if (!turnCols.has("text")) db.exec("ALTER TABLE turns ADD COLUMN text TEXT NOT NULL DEFAULT ''");
 db.exec("CREATE INDEX IF NOT EXISTS turns_prompt_idx ON turns(prompt_id)");
-// Token usage per API call, read from Claude transcripts (src/tokens.ts): every session on this machine, lofiwave's or
+// Token usage per API call, read from Claude transcripts and pi sessions (src/tokens.ts): every session on this machine, lofiwave's or
 // not, subagents included. prompt_id ties a call to the prompt (turns.prompt_id) and so to who sent it.
 db.exec(`
 CREATE TABLE IF NOT EXISTS token_calls (
@@ -259,6 +259,10 @@ CREATE TABLE IF NOT EXISTS token_files (
   cwd       TEXT NOT NULL DEFAULT ''
 );
 `);
+// Which agent made the call, and what it said the call cost (pi does; NULL: not known, as with Claude's transcripts).
+const tokenCols = new Set(db.query<{ name: string }, []>("PRAGMA table_info(token_calls)").all().map((c) => c.name));
+if (!tokenCols.has("agent")) db.exec("ALTER TABLE token_calls ADD COLUMN agent TEXT NOT NULL DEFAULT 'claude'");
+if (!tokenCols.has("cost_usd")) db.exec("ALTER TABLE token_calls ADD COLUMN cost_usd REAL");
 db.exec("UPDATE process_types SET kind = 'agent' WHERE builtin = 1 AND kind = 'app'");
 // Runs started together for one job (a swarm) share meta.group; GET /api/runs?group= and /api/groups read it.
 db.exec("CREATE INDEX IF NOT EXISTS runs_group_idx ON runs(json_extract(meta, '$.group'))");
