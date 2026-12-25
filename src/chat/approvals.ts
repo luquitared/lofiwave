@@ -18,9 +18,11 @@
  * A restart of lofiwave drops held requests; Claude takes that as a failed hook and its dialog keeps working.
  */
 import { db, type RunRow } from "../db";
-import { ApiError } from "../runner";
+import { ApiError, tmuxTarget } from "../runner";
 import { claudeRegistry } from "../agents";
 import { shrinkInput } from "./claude";
+import { explain, type Explanation } from "./explain";
+import { readMenu } from "./input";
 
 /** The hook's timeout, in seconds, and how long we hold a request: a little less, so we answer before Claude gives up. */
 const HOOK_TIMEOUT_SEC = 1800;
@@ -44,12 +46,19 @@ export type ApprovalRequest = {
   created_at: number;
   /** The tool call in the transcript this is about, once found (the hook doesn't say). */
   item_id?: string;
+  /** From the prompt on screen, which says more than the hook: why Claude stopped, and when it will block this by itself. */
+  warning?: string; blocks_in_ms?: number;
+  /** What the warning is about, in plain words (./explain.ts). */
+  explain?: Explanation;
 };
 
 type Held = ApprovalRequest & {
   input: any;           // the full tool input, for answers that send it back changed
   pid: number;
   sawWaiting: boolean;
+  target: string;       // its tmux pane
+  screenDone: boolean;  // the prompt on screen has been read (or it never showed)
+  blocksAt?: number;
   reply: (body: object) => void;
 };
 
@@ -63,7 +72,8 @@ export function onRequests(fn: (runId: number) => void): () => void {
 }
 const changed = (runId: number) => { for (const fn of listeners) { try { fn(runId); } catch (e) { console.error("[approvals]", e); } } };
 
-const publicOf = ({ input, pid, sawWaiting, reply, ...r }: Held): ApprovalRequest => r;
+const publicOf = ({ input, pid, sawWaiting, reply, target, screenDone, blocksAt, ...r }: Held): ApprovalRequest =>
+  ({ ...r, ...(blocksAt ? { blocks_in_ms: Math.max(0, blocksAt - Date.now()) } : {}) });
 
 export function requestsFor(runId: number): ApprovalRequest[] {
   return [...held.values()].filter((r) => r.run_id === runId).sort((a, b) => a.created_at - b.created_at).map(publicOf);
@@ -100,7 +110,7 @@ export function permissionHook(req: Request, payload: any): Promise<object> {
       tool_name: payload.tool_name, tool_input: shrinkInput(input), input,
       suggestions: Array.isArray(payload.permission_suggestions) ? payload.permission_suggestions : [],
       mode: String(payload.permission_mode ?? ""), created_at: Date.now(),
-      pid: run.pid!, sawWaiting: false,
+      pid: run.pid!, sawWaiting: false, target: tmuxTarget(meta.tmux), screenDone: kindOf(payload.tool_name) !== "permission",
       reply: (body) => { clearTimeout(timer); resolve(body); },
     };
     held.set(id, r);
@@ -122,14 +132,43 @@ function watch() {
     if (!held.size) { clearInterval(ticker!); ticker = null; return; }
     const reg = claudeRegistry(true);
     for (const r of [...held.values()]) {
-      const run = db.query<RunRow, [number]>("SELECT status, pid FROM runs WHERE id = ?").get(r.run_id);
+      const run = db.query<RunRow, [number]>("SELECT status, pid, cwd FROM runs WHERE id = ?").get(r.run_id);
       if (!run || run.status !== "running" || run.pid !== r.pid) { release(r.id); continue; }
       const st = reg.byPid.get(r.pid)?.status;
       if (st === "waiting") r.sawWaiting = true;
       // Claude was waiting and isn't any more: someone answered in the terminal (or pressed Esc).
-      else if (r.sawWaiting && st && Date.now() - r.created_at > 1500) release(r.id);
+      else if (r.sawWaiting && st && Date.now() - r.created_at > 1500) { release(r.id); continue; }
+      if (!r.screenDone) void readPrompt(r, run.cwd);
     }
   }, 1000);
+}
+
+const squash = (s: string) => s.replace(/\s+/g, "");
+const reading = new Set<string>();
+/**
+ * The prompt for a held request, off the screen: Claude's warning and its countdown. Parallel tool calls ask one at a
+ * time, so the prompt showing may be another request's: it's ours when it shows our command (its start, or its end
+ * when a long one runs off the top).
+ */
+async function readPrompt(r: Held, cwd: string) {
+  if (reading.has(r.id)) return;
+  reading.add(r.id);
+  try {
+    const menu = await readMenu(r.target).catch(() => null);
+    if (!menu || !held.has(r.id)) return;
+    const what = typeof r.input.command === "string" ? r.input.command : "";
+    const shown = squash(menu.body), want = squash(what);
+    if (want ? !shown.includes(want.slice(0, 40)) && !shown.includes(want.slice(-40)) : requestsFor(r.run_id).length > 1) return;
+    r.screenDone = true;
+    if (menu.blocks_in !== undefined) r.blocksAt = Date.now() + menu.blocks_in * 1000;
+    if (menu.warning) {
+      r.warning = menu.warning;
+      const o = { what: what || `${r.tool_name} ${JSON.stringify(r.tool_input)}`, warning: menu.warning, cwd };
+      const refresh = () => { if (held.has(r.id)) { r.explain = explain(o) ?? undefined; changed(r.run_id); } };
+      r.explain = explain(o, refresh) ?? undefined;
+    }
+    if (menu.warning || r.blocksAt) changed(r.run_id);
+  } finally { reading.delete(r.id); }
 }
 
 /** JSON with sorted keys: the hook and the transcript don't keep a tool input's keys in the same order. */

@@ -136,6 +136,10 @@ any time. The TUI in tmux stays the only process running the session; the chat v
 and types into the pane. It also ends the terminal scrolling back-and-forth (`81e63a9` → `ed62c8d` →
 `ad17cb8`), because the chat view scrolls separately in each browser.
 
+- [ ] With `HOST=0.0.0.0` on macOS another program can still listen on `127.0.0.1:<our port>` and take every hook
+      and `lw` call (and the token they send). Runs no longer inherit `PORT` and `HOST`, which is how it happened;
+      listening on 127.0.0.1 as well, or a check that `/api/health` on loopback is ours, would close it.
+
 Six phases, one PR each (in the doc). Phase 1 is in: the Chat view for Claude runs and, read-only in a dialog,
 for Claude sessions lofiwave didn't start. Phase 2 adds the composer: text, Stop, queued messages, the
 unsent-draft check, image and file uploads, the `/` list, and a "terminal needs you" banner with a live snapshot.

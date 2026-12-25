@@ -63,8 +63,9 @@ Claude-specific facts the parser depends on (from the source and real transcript
   conversation is the chain you get by walking back from the newest entry. claude-code-viewer gets this wrong
   and shows abandoned branches.
 - **Compaction** writes a `system/compact_boundary` entry (`parentUuid: null`, with `logicalParentUuid`),
-  followed by a user entry marked `isCompactSummary`. Show it as a divider, with earlier history collapsed
-  above it.
+  followed by a user entry marked `isCompactSummary`. Show both as one divider, with the earlier
+  conversation still above it. `logicalParentUuid` can name an entry that was never written (2.1.358): go on from
+  the last message before the boundary.
 - **`/clear` starts a new session id and a new file.** The `SessionStart` hook reports `source: clear`; the
   hook already exists in `scripts/claude-session-hook.ts`, so use it to switch which file is tailed. Don't rely
   on the pid file's `sessionId` here; the source suggests it isn't updated on `/clear`.
@@ -157,7 +158,9 @@ Everything goes through the run's tmux pane, which gets a new helper in `runner.
 - **Interrupt:** `send-keys Escape`. The Stop button is shown only while the status is `busy`.
 - **A draft already in the TUI's input box:** if someone typed in the terminal and didn't submit, our paste
   gets appended to it. Before sending, `capture-pane` the input line; if it isn't empty, ask "Terminal has an
-  unsent draft: replace / append / cancel" (replace = `C-u` first).
+  unsent draft: keep / replace / append / cancel" (keep = Claude's stash, `C-s`, which it restores after the send;
+  replace = `C-u` first). Look again after the paste and before Enter: text typed at the same moment isn't drawn yet
+  the first time.
 - **Slash commands and `!`:** pass through as text. Commands that open TUI menus (`/config`, `/model` with no
   argument, `/resume`, `/login`) get a hint that switches to the terminal. A `/` autocomplete list comes from
   `~/.claude/commands`, `.claude/commands`, skills, and a built-in list.
@@ -200,6 +203,12 @@ The injected hooks run alongside the user's own hooks and the project's (they me
 with the `waitingFor` text, a live `capture-pane` snapshot of the bottom of the screen, and a button that
 switches to the terminal. Unknown dialogs, the folder-trust prompt, login and `/config` all land here. This
 fallback is what makes the long tail of edge cases safe to ship incrementally.
+
+When the dialog is a plain menu, the banner has its options as buttons (`src/chat/screen.ts` reads them off the
+screen; `chatMenu` walks the selection there, checking after each key). Seen on 2.1.358: a named session has its name
+in the input box's top border; the first key in a permission prompt stops its countdown and removes that line; and an
+Enter within a few milliseconds of another key is ignored. The warning on a dangerous command and its two-minute
+auto-block are only on screen, not in the `PermissionRequest` hook, so cards read them from there too.
 
 ### 5. Frontend
 

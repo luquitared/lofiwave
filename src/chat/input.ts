@@ -9,7 +9,8 @@
  *   `queued_command` attachment once it's delivered.
  * - Text already in the TUI's input box (typed in the terminal, never sent) would get our paste appended to it,
  *   so a send checks the box first and asks the browser what to do with it.
- * - While Claude is waiting on a dialog, a send is refused: keys typed into a dialog answer it.
+ * - While Claude is waiting on a dialog, a send is refused: keys typed into a dialog answer it. The browser gets the
+ *   dialog's options instead (chatScreen), and answers by picking one (chatMenu).
  */
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -19,6 +20,8 @@ import { config } from "../config";
 import { getRun, tmux, tmuxTarget, ApiError } from "../runner";
 import { claudeRegistry } from "../agents";
 import type { RunRow } from "../db";
+import { parseDraft, parseMenu, textBefore, type Menu } from "./screen";
+import { explain, type Explanation } from "./explain";
 
 const IMAGE_EXT = new Set(["png", "jpg", "jpeg", "gif", "webp"]);
 const UPLOAD_MAX = 20 * 1024 * 1024;
@@ -33,34 +36,25 @@ function paneOf(run: RunRow): { target: string; pid: number } {
   return { target: tmuxTarget(meta.tmux), pid: run.pid };
 }
 
-const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, "");
-const isRule = (plain: string) => /^─{20,}\s*$/.test(plain);
-
-/**
- * What's in the TUI's input box: the lines between the last two horizontal rules on screen, the first one
- * starting with the prompt mark (❯, or ! in shell mode). The empty box shows a dim placeholder, which isn't a
- * draft. Returns null when there's no input box on screen (a dialog or menu has the screen).
- */
+/** What's in the TUI's input box: "" when empty, null when there is no box on screen (see parseDraft). */
 export async function readDraft(target: string): Promise<string | null> {
-  const cap = await tmux("capture-pane", "-p", "-e", "-t", target);
-  if (cap.code !== 0) throw new ApiError(500, `tmux capture-pane failed: ${cap.err}`);
-  const lines = cap.out.split("\n");
-  const plain = lines.map(stripAnsi);
-  let bottom = -1;
-  for (let i = plain.length - 1; i >= 0 && bottom < 0; i--) if (isRule(plain[i])) bottom = i;
-  let top = -1;
-  for (let i = bottom - 1; i >= 0 && top < 0; i--) if (isRule(plain[i])) top = i;
-  if (top < 0 || bottom - top < 2) return null;
-  const first = /^([❯>!])\s?(.*)$/.exec(plain[top + 1]);
-  if (!first) return null;
-  // A dim run right after the prompt mark is the placeholder ("Try …", "Press up to edit queued messages", or a
-  // suggested next prompt). While the terminal has focus, Claude draws its cursor on the placeholder's first
-  // character (inverse), so the dim starts one character later.
-  const raw = lines[top + 1];
-  const lead = /^(?:\s|\x1b\[[0-9;]*m)*(?:(?<=\x1b\[7m)[^\x1b](?:\x1b\[[0-9;]*m)*)?/u.exec(raw.slice(raw.indexOf(first[1]) + first[1].length))![0];
-  if (/\x1b\[(?:[0-9;]*;)?2(?:;[0-9;]*)?m/.test(lead)) return "";
-  const body = [first[2], ...plain.slice(top + 2, bottom).map((l) => l.replace(/^  /, ""))].join("\n").replace(/\s+$/, "");
-  return first[1] === "!" ? `!${body}` : body;
+  const read = async (...from: string[]) => {
+    const cap = await tmux("capture-pane", "-p", "-e", "-t", target, ...from);
+    if (cap.code !== 0) throw new ApiError(500, `tmux capture-pane failed: ${cap.err}`);
+    return parseDraft(cap.out.split("\n"));
+  };
+  let d = await read();
+  // A draft taller than the terminal: its first line is in the scrollback.
+  if (d && typeof d === "object") d = await read("-S", "-2000");
+  // Still no top in sight: there is a draft, though not all of it can be read.
+  return d && typeof d === "object" ? "(a draft taller than the terminal)" : d;
+}
+
+/** The menu or dialog Claude is showing, or null (also when its input box is there). */
+export async function readMenu(target: string): Promise<Menu | null> {
+  if ((await readDraft(target)) !== null) return null;
+  const cap = await tmux("capture-pane", "-p", "-t", target);
+  return cap.code === 0 ? parseMenu(cap.out.split("\n")) : null;
 }
 
 async function waitFor(check: () => Promise<boolean>, ms: number): Promise<boolean> {
@@ -82,7 +76,7 @@ async function paste(target: string, text: string) {
 
 /** Empty the input box a line at a time (end, delete to start, join the next and previous line), checking as it goes. */
 async function clearDraft(target: string) {
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 400; i++) {
     const d = await readDraft(target);
     if (d === "") return;
     if (d === null) throw new ApiError(409, "the terminal is showing something other than Claude's input box");
@@ -90,6 +84,17 @@ async function clearDraft(target: string) {
     await Bun.sleep(60);
   }
   throw new ApiError(500, "couldn't clear the terminal's input box");
+}
+
+/**
+ * Set the draft aside with Claude's own stash (Ctrl+S): Claude puts it back in the box once our message is sent, so
+ * someone else's half-written message survives ours. There is one stash; a second would replace what's in it.
+ */
+async function stashDraft(target: string) {
+  const cap = await tmux("capture-pane", "-p", "-t", target);
+  if (/draft stashed/i.test(cap.out.split("\n").slice(-12).join("\n"))) throw new ApiError(409, "another draft is already set aside in the terminal; replace this one, or add yours after it");
+  await tmux("send-keys", "-t", target, "C-s");
+  if (!(await waitFor(async () => (await readDraft(target)) === "", 2000))) throw new ApiError(500, "couldn't set the terminal's draft aside; nothing was sent");
 }
 
 const imageCount = (s: string | null) => (s?.match(/\[Image #\d+\]/g) ?? []).length;
@@ -124,7 +129,7 @@ async function piSend(target: string, text: string, files: { path: string }[]): 
   return { ok: true, queued: false };
 }
 
-export type SendOptions = { text: string; files: string[]; draft?: "replace" | "append" | "" };
+export type SendOptions = { text: string; files: string[]; draft?: "keep" | "replace" | "append" | "" };
 
 export function chatSend(runId: number, o: SendOptions): Promise<{ ok: true; queued: boolean }> {
   return serialized(runId, async () => {
@@ -138,9 +143,10 @@ export function chatSend(runId: number, o: SendOptions): Promise<{ ok: true; que
     const reg = claudeRegistry(true).byPid.get(pid);
     if (reg?.status === "waiting") throw new ApiError(409, `Claude is waiting${(reg as any).waitingFor ? ` (${(reg as any).waitingFor})` : ""}; answer it in the terminal first`);
     const draft = await readDraft(target);
-    if (draft === null) throw new ApiError(409, "the terminal is showing a menu or dialog, not Claude's input box; check the terminal");
+    if (draft === null) throw new ApiError(409, "Claude is showing a menu; answer it first, then send again", { menu: true });
     if (draft) {
       if (o.draft === "replace") await clearDraft(target);
+      else if (o.draft === "keep") await stashDraft(target);
       else if (o.draft !== "append") throw new ApiError(409, "the terminal has an unsent draft", { draft });
     }
 
@@ -162,6 +168,14 @@ export function chatSend(runId: number, o: SendOptions): Promise<{ ok: true; que
       const before = await readDraft(target);
       await paste(target, text);
       await waitFor(async () => (await readDraft(target)) !== before, 1500);
+      // Someone typing at the same moment: their text wasn't drawn when we looked, and ours landed after it. Sending
+      // now would send both as one message. Put theirs back alone and ask, as if we had seen it.
+      const theirs = o.draft === "append" ? "" : textBefore((await readDraft(target)) ?? "", text);
+      if (theirs) {
+        await clearDraft(target);
+        await paste(target, theirs);
+        throw new ApiError(409, "the terminal has an unsent draft", { draft: theirs });
+      }
     }
     await tmux("send-keys", "-t", target, "Enter");
     return { ok: true, queued: reg?.status === "busy" };
@@ -185,12 +199,58 @@ export async function chatInterrupt(runId: number): Promise<{ ok: true }> {
   return { ok: true };
 }
 
-/** The bottom of the screen, for the "terminal needs you" banner. */
-export async function chatScreen(runId: number, lines = 20): Promise<{ text: string }> {
-  const { target } = paneOf(getRun(runId));
+/** The bottom of the screen, for the "terminal needs you" banner, and the menu on it if there is one we can answer. */
+export async function chatScreen(runId: number, lines = 20): Promise<{ text: string; menu: Menu | null; explain: Explanation | null; input: boolean }> {
+  const run = getRun(runId);
+  const { target } = paneOf(run);
   const cap = await tmux("capture-pane", "-p", "-J", "-t", target);
   const all = cap.out.replace(/\s+$/, "").split("\n").map((l) => l.replace(/\s+$/, ""));
-  return { text: all.slice(-Math.min(Math.max(lines, 4), 60)).join("\n") };
+  const text = all.slice(-Math.min(Math.max(lines, 4), 60)).join("\n");
+  if (isPiRun(run)) return { text, menu: null, explain: null, input: true };
+  const input = (await readDraft(target)) !== null;
+  const menu = input ? null : await readMenu(target);
+  return { text, menu, input, explain: menu?.warning ? explain({ what: `${menu.title}\n${menu.body}`, warning: menu.warning, cwd: run.cwd }) : null };
+}
+
+/**
+ * Answer the menu on screen: walk the selection to an option, checking the screen after every key, then Enter. `id` is
+ * the menu the person was looking at: when it's gone, or another one took its place, nothing is pressed.
+ */
+export function chatMenu(runId: number, o: { id: string; option?: number; cancel?: boolean }): Promise<{ ok: true }> {
+  return serialized(runId, async () => {
+    const { target } = paneOf(getRun(runId));
+    const gone = () => new ApiError(409, "that menu isn't open any more");
+    const key = async (k: string) => { const r = await tmux("send-keys", "-t", target, k); if (r.code !== 0) throw new ApiError(500, `tmux send-keys failed: ${r.err}`); };
+    let menu = await readMenu(target);
+    if (menu?.id !== o.id) throw gone();
+    if (o.cancel) {
+      if (!menu.cancel) throw new ApiError(400, "this menu can't be cancelled from here");
+      await key("Escape");
+      return { ok: true };
+    }
+    const want = o.option ?? -1;
+    if (!menu.options[want]) throw new ApiError(400, `no option ${o.option} on this menu`);
+    for (let steps = 0; menu.selected !== want; steps++) {
+      if (steps > menu.options.length + 2) throw new ApiError(500, "couldn't move to that option; answer it in the terminal");
+      const at: number = menu.selected;
+      await key(want > at ? "Down" : "Up");
+      let next: Menu | null = null;
+      // A frame caught half-drawn reads as no menu at all: keep looking.
+      await waitFor(async () => { next = await readMenu(target); return next !== null && (next.id !== o.id || next.selected !== at); }, 1500);
+      if ((next as Menu | null)?.id !== o.id) throw gone();
+      menu = next!;
+    }
+    // Claude drops an Enter that comes right behind another key, so give it a moment, and see that the menu went. It is
+    // pressed again only while this same menu still has this option selected.
+    for (let press = 0; press < 3; press++) {
+      await Bun.sleep(300);
+      const now = await readMenu(target);
+      if (now && (now.id !== o.id || now.selected !== want)) return { ok: true };
+      if (now) await key("Enter");
+      if (await waitFor(async () => { const m = await readMenu(target); return m === null ? (await Bun.sleep(150), (await readMenu(target))?.id !== o.id) : m.id !== o.id; }, 1200)) return { ok: true };
+    }
+    throw new ApiError(500, "the menu didn't take the answer; answer it in the terminal");
+  });
 }
 
 // ---------------------------------------------------------------- uploads
