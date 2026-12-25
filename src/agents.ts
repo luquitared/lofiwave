@@ -328,7 +328,7 @@ export function describeSession(agent: string, sessionId: string, hint: { cwd?: 
   } else if (agent === "pi") {
     if (!info.transcript_path) info.transcript_path = piSessionPath(sessionId, info.cwd);
     const m = info.transcript_path ? piSessionMeta(info.transcript_path) : null;
-    if (m) { info.name = m.name; info.model ||= m.model; info.title = m.firstPrompt; }
+    if (m) { info.model ||= m.model; info.title = m.name || m.firstPrompt; }
     info.resume_cmd = `pi --session ${sessionId}`;
   }
   return info;
