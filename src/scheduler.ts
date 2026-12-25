@@ -1,6 +1,6 @@
 import { db, now, type WorkflowRow, type RunRow } from "./db";
 import { nextCron } from "./cron";
-import { startRun, reconcileRuns, getType, tmuxPath } from "./runner";
+import { startRun, reconcileRuns, repairTranscriptPaths, getType, tmuxPath } from "./runner";
 import { config } from "./config";
 
 export function computeNext(schedule: string, after = now()): number | null {
@@ -88,6 +88,7 @@ async function tick() {
 export function startScheduler() {
   refreshAllNextRuns();
   reconcileRuns();
+  repairTranscriptPaths();
   setInterval(tick, config.schedulerIntervalMs);
   console.log(`[scheduler] running every ${config.schedulerIntervalMs / 1000}s`);
 }
