@@ -8,7 +8,7 @@
  * tools become their Claude equivalents (bash → Bash, edit → Edit with its diff, read → Read…).
  * The rewrite is a pure function of the line, so a blob is resolved by rewriting its line again.
  */
-import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Hunk, Item } from "./claude";
@@ -155,22 +155,41 @@ export function piStatus(items: Item[], alive: boolean): "busy" | "idle" | "" {
   return "busy";
 }
 
-/** A session's first prompt, model and name, from the start of its file (for the Sessions list). */
-export function piSessionMeta(path: string): { firstPrompt: string; model: string; name: string } | null {
-  let head = "";
-  try {
-    const fd = openSync(path, "r");
-    try { const buf = Buffer.alloc(256 * 1024); head = buf.toString("utf8", 0, readSync(fd, buf, 0, buf.length, 0)); } finally { closeSync(fd); }
-  } catch { return null; }
-  const out = { firstPrompt: "", model: "", name: "" };
-  for (const line of head.split("\n")) {
+type PiSessionMeta = { firstPrompt: string; model: string; name: string };
+const metaCache = new Map<string, { key: string; meta: PiSessionMeta }>();
+
+/** First non-empty line of a prompt, collapsed to single spaces and capped so sidebar labels stay short. */
+function shortPrompt(text: string, max = 60): string {
+  const line = text.split("\n").map((l) => l.trim()).find(Boolean) ?? "";
+  const clean = line.replace(/\s+/g, " ");
+  return clean.length > max ? clean.slice(0, max - 1).trimEnd() + "…" : clean;
+}
+
+/** A session's first prompt, model and latest `/name`, cached by file size and mtime (for the Sessions list). */
+export function piSessionMeta(path: string): PiSessionMeta | null {
+  if (!path || !existsSync(path)) return null;
+  let st;
+  try { st = statSync(path); } catch { return null; }
+  const key = `${st.size}:${st.mtimeMs}`;
+  const hit = metaCache.get(path);
+  if (hit && hit.key === key) return hit.meta;
+  let text = "";
+  try { text = readFileSync(path, "utf8"); } catch { return null; }
+  const out: PiSessionMeta = { firstPrompt: "", model: "", name: "" };
+  for (const line of text.split("\n")) {
+    if (!line) continue;
+    const wantInfo = line.includes('"session_info"');
+    const wantPrompt = !out.firstPrompt && line.includes('"user"');
+    const wantModel = !out.model && (line.includes('"model_change"') || line.includes('"assistant"'));
+    if (!wantInfo && !wantPrompt && !wantModel) continue;
     let e: any;
     try { e = JSON.parse(line); } catch { continue; }
+    if (wantInfo && e?.type === "session_info" && typeof e.name === "string") out.name = e.name.trim();
     const m = e?.type === "message" ? e.message : null;
-    if (m?.role === "user" && !out.firstPrompt) out.firstPrompt = textOf(m.content).slice(0, 120);
-    if (m?.role === "assistant" && !out.model && m.model) out.model = String(m.model);
-    if (e?.type === "model_change" && !out.model && e.modelId) out.model = String(e.modelId);
-    if (e?.type === "session_info" && typeof e.name === "string") out.name = e.name;
+    if (wantPrompt && m?.role === "user") out.firstPrompt = shortPrompt(textOf(m.content));
+    if (wantModel && m?.role === "assistant" && m.model) out.model = String(m.model);
+    if (wantModel && e?.type === "model_change" && e.modelId) out.model = String(e.modelId);
   }
+  metaCache.set(path, { key, meta: out });
   return out;
 }

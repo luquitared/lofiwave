@@ -1,7 +1,11 @@
 // pi session lines → the chat view's items, through the Claude projector (src/chat/pi.ts).
 import { test, expect } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync, appendFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describeSession } from "../src/agents";
 import { activeChain, ingest, project, type Rec } from "../src/chat/claude";
-import { parsePatch, piSessionFolder, piStatus, piToClaude } from "../src/chat/pi";
+import { parsePatch, piSessionFolder, piSessionMeta, piStatus, piToClaude } from "../src/chat/pi";
 
 const T = "2026-11-19T21:00:00.000Z";
 const entry = (id: string, parentId: string | null, message: any) => ({ type: "message", id, parentId, timestamp: T, message });
@@ -71,4 +75,38 @@ test("a branch shows only the active path", () => {
 test("session folders and patches", () => {
   expect(piSessionFolder("/home/me/proj")).toBe("--home-me-proj--");
   expect(parsePatch("@@ -3 +3,2 @@\n-x\n+y\n+z")).toEqual([{ oldStart: 3, oldLines: 1, newStart: 3, newLines: 2, lines: ["-x", "+y", "+z"] }]);
+});
+
+test("piSessionMeta reads /name past 256 KB, shortens firstPrompt, and refreshes on append", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-meta-"));
+  const file = join(dir, "2026-11-19_s-1.jsonl");
+  try {
+    const longPrompt = "\n  This is a very long first prompt that should be trimmed cleanly to sixty chars\nsecond line ignored";
+    const pad = "x".repeat(300 * 1024);
+    const lines = [
+      header,
+      modelChange,
+      entry("u1", null, { role: "user", content: longPrompt, timestamp: 1 }),
+      entry("a1", "u1", { role: "assistant", stopReason: "stop", content: [{ type: "text", text: pad }] }),
+    ];
+    writeFileSync(file, lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+
+    const unnamed = piSessionMeta(file)!;
+    expect(unnamed.model).toBe("gemini-4-neon");
+    expect(unnamed.name).toBe("");
+    expect(unnamed.firstPrompt.length).toBeLessThanOrEqual(60);
+    expect(unnamed.firstPrompt.endsWith("…")).toBe(true);
+    expect(unnamed.firstPrompt).not.toContain("second line");
+    expect(describeSession("pi", "s-1", { transcript_path: file }).title).toBe(unnamed.firstPrompt);
+
+    // Appending /name past 256 KB invalidates the cache and takes precedence over firstPrompt.
+    appendFileSync(file, JSON.stringify({ type: "session_info", id: "n1", parentId: "a1", timestamp: T, name: "Neon title fix" }) + "\n");
+    const named = piSessionMeta(file)!;
+    expect(named.name).toBe("Neon title fix");
+    const info = describeSession("pi", "s-1", { transcript_path: file });
+    expect(info.title).toBe("Neon title fix");
+    expect(info.name).toBe("");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
