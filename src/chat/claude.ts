@@ -31,7 +31,9 @@ export type Item = {
   | { kind: "plan"; markdown: string; decision?: "approved" | "rejected" }
   | { kind: "subagent"; label: string; childTurnId: string; agentType?: string; prompt?: Omitted<string>; result?: Omitted<string> }
   | { kind: "tool"; name: string; input: unknown; output?: Omitted<unknown>; images?: ImageRef[] }
-  | { kind: "event"; event: "compact" | "clear" | "interrupt" | "error" | "info" | "raw"; text: string; detail?: Omitted<string> }
+  | { kind: "event"; event: "compact" | "clear" | "interrupt" | "error" | "info" | "raw"; text: string; detail?: Omitted<string>;
+      /** compact: how it started, tokens before and after, how long it took, and what `/compact` was told to keep. */
+      auto?: boolean; preTokens?: number; postTokens?: number; durationMs?: number; instructions?: string }
 );
 
 /**
@@ -72,7 +74,7 @@ export type Rec = {
   blocks?: ({ type: "text"; text: string } | { type: "thinking"; text: string } | { type: "tool_use"; id: string; name: string; input: any })[];
   thinkingMs?: number; apiError?: boolean;
   // system
-  content?: string; durationMs?: number;
+  content?: string; durationMs?: number; compact?: { auto: boolean; preTokens?: number; postTokens?: number; durationMs?: number };
   cwd?: string;
 };
 
@@ -170,6 +172,10 @@ export function ingest(e: any, loc: LineLoc): Rec | null {
     rec.subtype = e.subtype;
     rec.content = typeof e.content === "string" ? e.content : "";
     if (typeof e.durationMs === "number") rec.durationMs = e.durationMs;
+    if (e.subtype === "compact_boundary") {
+      const m = e.compactMetadata ?? {}, num = (v: any) => (typeof v === "number" ? v : undefined);
+      rec.compact = { auto: m.trigger !== "manual", preTokens: num(m.preTokens), postTokens: num(m.postTokens), durationMs: num(m.durationMs) };
+    }
     return rec;
   }
   if (e.type === "attachment") {
@@ -222,7 +228,11 @@ export function extractBlob(e: any, path: string[]): { image?: { data: string; m
 
 // ---------------------------------------------------------------- the active chain
 
-/** The visible conversation: walk back from the newest entry. A compact boundary links on through `logicalParent`. */
+/**
+ * The visible conversation: walk back from the newest entry. A compact boundary links on through `logicalParent`, which
+ * sometimes names an entry that was never written: then it goes on from the last message before the boundary, or
+ * everything said before a compaction would be gone from the chat.
+ */
 export function activeChain(byUuid: Map<string, Rec>, order: string[]): Rec[] {
   let leaf: Rec | undefined;
   for (let i = order.length - 1; i >= 0; i--) {
@@ -231,11 +241,15 @@ export function activeChain(byUuid: Map<string, Rec>, order: string[]): Rec[] {
   }
   const chain: Rec[] = [];
   const seen = new Set<string>();
-  for (let r = leaf; r && !seen.has(r.uuid);) {
+  for (let r: Rec | undefined = leaf; r && !seen.has(r.uuid);) {
     seen.add(r.uuid);
     chain.push(r);
-    const next = r.parent ?? r.logicalParent;
+    const next: string | undefined = r.parent ?? r.logicalParent;
+    const from: Rec = r;
     r = next ? byUuid.get(next) : undefined;
+    if (!r && from.subtype === "compact_boundary") {
+      for (let i = order.indexOf(from.uuid) - 1; i >= 0 && !r; i--) { const b = byUuid.get(order[i]); if (b && (b.type === "user" || b.type === "assistant")) r = b; }
+    }
   }
   chain.reverse();
   // Parallel tool calls: the chain runs through the last call's result, and each earlier result hangs off its own
@@ -356,6 +370,8 @@ export function project(chain: Rec[]): Item[] {
         continue;
       }
       if (r.compactSummary) {
+        // One divider per compaction: the boundary's, with the summary in it.
+        if (items.at(-1)?.event === "compact" && !items.at(-1).detail) { items.at(-1).detail = r.text; continue; }
         push({ id: r.uuid, kind: "event", event: "compact", text: "Conversation compacted", detail: r.text, status: "completed", native: native(r), startedAt: r.ts });
         continue;
       }
@@ -374,6 +390,7 @@ export function project(chain: Rec[]): Item[] {
       }
       const stdout = tag(raw, "local-command-stdout") ?? tag(raw, "local-command-stderr");
       if (stdout !== null) {
+        if (items.at(-1)?.event === "compact" && /^Compacted\b/.test(stripAnsi(stdout).trim())) continue; // the divider says it
         push({ id: r.uuid, kind: "event", event: "info", text: stripAnsi(stdout).trim(), status: "completed", native: native(r), startedAt: r.ts });
         continue;
       }
@@ -388,8 +405,13 @@ export function project(chain: Rec[]): Item[] {
         const st = (tag(raw, "status") ?? "").trim();
         if (t && t.status === "running") t.status = /fail|error|kill/.test(st) ? "failed" : "completed";
       }
-      newTurn(r);
       const cmd = tag(raw, "command-name");
+      if (cmd?.trim() === "/compact" && items.at(-1)?.event === "compact") {
+        const args = tag(raw, "command-args")?.trim();
+        if (args) items.at(-1).instructions = args;
+        continue;
+      }
+      newTurn(r);
       const bash = tag(raw, "bash-input");
       let text = stripReminders(raw), command: string | undefined;
       if (cmd !== null) { command = `${cmd.trim()}${(tag(raw, "command-args") ?? "").trim() ? " " + tag(raw, "command-args")!.trim() : ""}`; text = ""; }
@@ -421,7 +443,12 @@ export function project(chain: Rec[]): Item[] {
     }
     if (r.type === "system") {
       if (r.subtype === "turn_duration") { if (head) head.turnDurationMs = r.durationMs; continue; }
-      if (r.subtype === "compact_boundary") { push({ id: r.uuid, kind: "event", event: "compact", text: "Conversation compacted", status: "completed", native: native(r), startedAt: r.ts }); continue; }
+      if (r.subtype === "compact_boundary") {
+        // /compact comes between turns; an automatic one can come in the middle of one, which then goes on.
+        if (r.compact && !r.compact.auto) newTurn(r);
+        push({ id: r.uuid, kind: "event", event: "compact", text: "Conversation compacted", ...r.compact, status: "completed", native: native(r), startedAt: r.ts });
+        continue;
+      }
       if (r.subtype === "local_command") { push({ id: r.uuid, kind: "event", event: "info", text: stripAnsi(tag(r.content ?? "", "local-command-stdout") ?? tag(r.content ?? "", "local-command-stderr") ?? r.content ?? "").trim(), status: "completed", native: native(r), startedAt: r.ts }); continue; }
       if (r.subtype === "api_error") { push({ id: r.uuid, kind: "event", event: "error", text: r.content || "API error", status: "completed", native: native(r), startedAt: r.ts }); continue; }
       if (r.subtype === "informational" && r.content) { push({ id: r.uuid, kind: "event", event: "info", text: r.content, status: "completed", native: native(r), startedAt: r.ts }); continue; }

@@ -17,7 +17,7 @@ import { renderDocs, apiIndex } from "./docs";
 import { ttyFor, ttySocket, type TtyData } from "./tty";
 import { chatFor, chatSocket, chatEarlier, chatBlob, chatSubagent, chatCwd, chatItems, type ChatData } from "./chat";
 import { chatFile, chatPaths } from "./chat/files";
-import { chatSend, chatInterrupt, chatScreen, chatCommands, chatUpload, deleteUploads, opensMenu } from "./chat/input";
+import { chatSend, chatInterrupt, chatScreen, chatMenu, chatCommands, chatUpload, deleteUploads, opensMenu } from "./chat/input";
 import { permissionHook, answerRequest, requestsFor } from "./chat/approvals";
 import { messageHook, statuslineHook, turnHook } from "./chat/live";
 import { turnChanges, turnFileDiff, dropCheckpoints } from "./chat/checkpoints";
@@ -1127,7 +1127,8 @@ for (const [prefix, kind] of [["/api/runs/:id", "run"], ["/api/sessions/:id", "s
 }
 
 // ---- chat composer (runs only: it types into the run's tmux pane, see src/chat/input.ts)
-// POST …/chat/send {text, files: [upload ids], draft?: "replace"|"append"}: 409 with {draft} when the terminal has an unsent draft.
+// POST …/chat/send {text, files: [upload ids], draft?: "keep"|"replace"|"append"}: 409 with {draft} when the terminal has an unsent draft,
+// {menu: true} when Claude is showing a menu. GET …/chat/screen: what it shows and the menu on it; POST …/chat/menu {id, option | cancel} answers that.
 // Conversation search for ccx on other machines (`ccx search … -m <this machine>`): this machine's ccx, plus each session's user.
 // The console token is the machine's owner and finds everything; everyone else finds what CCX_SHARE lets them.
 const ccxOwner = () => actor.getStore() === TOKEN_ACTOR;
@@ -1139,15 +1140,19 @@ route("GET", "/api/ccx/show", async (_r, _p, url) => json(await ccxShow(url, ccx
 route("POST", "/api/runs/:id/chat/send", async (req, p) => {
   const b = await body(req);
   const draft = str(b.draft, "draft");
-  if (draft && draft !== "replace" && draft !== "append") throw new ApiError(400, `draft must be "replace" or "append"`);
+  if (draft && !["keep", "replace", "append"].includes(draft)) throw new ApiError(400, `draft must be "keep", "replace" or "append"`);
   const text = str(b.text, "text");
   const id = (await awake(getRun(Number(p.id)))).id; // a sleeping session wakes for it, as a new run
   noteSender(id, actor.getStore(), "chat");
-  const r = await chatSend(id, { text, files: strArray(b.files, "files"), draft: draft as "replace" | "append" | "" });
+  const r = await chatSend(id, { text, files: strArray(b.files, "files"), draft: draft as "keep" | "replace" | "append" | "" });
   return json({ ...r, run_id: id, opens_menu: opensMenu(text) });
 });
 route("POST", "/api/runs/:id/chat/interrupt", async (_r, p) => json(await chatInterrupt(Number(p.id))));
 route("GET", "/api/runs/:id/chat/screen", async (_r, p, url) => json(await chatScreen(Number(p.id), int(url.searchParams.get("lines"), "lines", 20))));
+route("POST", "/api/runs/:id/chat/menu", async (req, p) => {
+  const b = await body(req);
+  return json(await chatMenu(Number(p.id), { id: str(b.id, "id", { required: true }), option: int(b.option, "option", -1), cancel: b.cancel === true }));
+});
 route("GET", "/api/runs/:id/chat/commands", (_r, p) => json(chatCommands(Number(p.id))));
 route("POST", "/api/runs/:id/uploads", async (req, p, url) => json(await chatUpload(Number(p.id), req, url.searchParams.get("name") ?? ""), 201));
 

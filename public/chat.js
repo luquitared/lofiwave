@@ -118,7 +118,9 @@ class ChatView {
     this.status = ""; this.waitingFor = ""; this.cwd = ""; this.sessionId = "";
     this.expanded = new Set(); this.collapsed = new Set();
     this.turnEls = new Map(); this.dirty = new Set();
-    this.showPrecompact = false; this.loaded = false;
+    this.loaded = false;
+    /** A send found a menu in the terminal that Claude's status doesn't report. */
+    this.menuOpen = false; this.menu = null;
     this.root = h("div", { class: "chat" });
     this.scroller = h("div", { class: "chat-scroll" });
     this.list = h("div", { class: "chat-list" });
@@ -272,20 +274,24 @@ class ChatView {
     // "shell": the turn is over but a background command it started still runs. Newer statuses show as they are.
     $(".chat-pill-text", pill).textContent = { busy: "Working…", idle: "Idle", waiting: "Waiting for you", shell: "Idle · background task running" }[this.status]
       || (this.status ? this.status[0].toUpperCase() + this.status.slice(1) : this.sessionId ? "Not running" : "");
-    // Claude is blocked on something no card here can answer (a menu, the trust prompt, a run without our hook):
-    // show what the terminal shows, and a way there.
-    const waiting = this.status === "waiting" && !this.requests.length;
+    // Claude is blocked on something no card here is for (a menu, the trust prompt, a run without our hook): show what
+    // the terminal shows, with buttons for its options when they can be read, and a way there.
+    if (this.status === "busy") this.menuOpen = false;
+    const waiting = (this.status === "waiting" || this.menuOpen) && !this.requests.length;
     const wasShown = !this.banner.hidden;
     this.banner.hidden = !waiting;
     if (waiting && (!wasShown || !this.banner.firstChild)) {
+      this.bannerText = h("span", {});
       this.screenEl = this.composer && !this.readOnly ? h("pre", { class: "chat-screen", hidden: true }) : null;
+      this.menuEl = h("div", { class: "chat-menu", hidden: true });
+      this.menu = null;
       this.banner.replaceChildren(
-        h("div", { class: "chat-banner-head" },
-          h("span", {}, h("b", {}, "The terminal needs you"), `: Claude is waiting (${this.waitingFor || "it needs an answer"}). `, this.onTerminal ? "Answer it in the terminal." : "Answer it where the session runs."),
-          this.onTerminal ? h("button", { class: "small primary", onclick: () => this.onTerminal() }, "Open terminal") : ""),
-        this.screenEl ?? "");
+        h("div", { class: "chat-banner-head" }, this.bannerText,
+          this.onTerminal ? h("button", { class: "small", onclick: () => this.onTerminal() }, "Open terminal") : ""),
+        this.menuEl, this.screenEl ?? "");
       this.pollScreen();
-    } else if (waiting) $(".chat-banner-head b", this.banner).nextSibling.textContent = `: Claude is waiting (${this.waitingFor || "it needs an answer"}). `;
+    }
+    if (waiting) this.bannerLine();
     if (was !== this.status) { const last = this.turnOrder().at(-1); if (last) { this.dirty.add(last); this.render(); } }
     if (was === "busy" && this.status !== "busy") this.expirePending();
     if (was !== this.status) this.renderTodos();
@@ -335,15 +341,76 @@ class ChatView {
     el.classList.toggle("hot", hot);
   }
 
-  /** While Claude waits, a live snapshot of the bottom of the terminal, so a phone can see what it's asking. */
+  bannerLine() {
+    this.bannerText.replaceChildren(...(this.menu
+      ? [h("b", {}, "Claude is waiting for your answer")]
+      : [h("b", {}, "The terminal needs you"), `: Claude is waiting (${this.waitingFor || "it needs an answer"}). `, this.onTerminal ? "Answer it in the terminal." : "Answer it where the session runs."]));
+  }
+
+  /** While Claude waits: the menu it shows, as buttons, or a live snapshot of the bottom of the terminal. */
   async pollScreen() {
     clearTimeout(this.screenTimer);
     if (this.closed || this.banner.hidden || !this.screenEl) return;
     try {
-      const r = await api("GET", `${this.base}/chat/screen?lines=16`);
-      if (this.screenEl) { this.screenEl.textContent = r.text; this.screenEl.hidden = !r.text.trim(); }
+      const r = await api("GET", `${this.base}/chat/screen?lines=30`);
+      if (this.closed || this.banner.hidden || !this.screenEl) return;
+      if (r.input && this.menuOpen) { this.menuOpen = false; this.setStatus(this.status, this.waitingFor); return; }
+      this.showMenu(r.menu, r.explain);
+      const el = this.screenEl, first = el.hidden, end = el.scrollHeight - el.scrollTop - el.clientHeight < 20;
+      el.hidden = Boolean(r.menu) || !r.text.trim();
+      if (el.textContent !== r.text) el.textContent = r.text;
+      if (!el.hidden && (first || end)) el.scrollTop = el.scrollHeight; // the question is at the bottom
     } catch { /* the run may just have ended */ }
     this.screenTimer = setTimeout(() => this.pollScreen(), 1500);
+  }
+
+  /** The terminal's own menu, answered from here: the server walks its selection to the option and presses Enter. */
+  showMenu(menu, explain) {
+    const same = menu && this.menu?.id === menu.id;
+    this.menu = menu || null;
+    this.menuEl.hidden = !menu;
+    if (menu && !same) {
+      const lock = (on) => { for (const b of this.menuEl.querySelectorAll("button")) b.disabled = on; };
+      const answer = async (a) => {
+        lock(true);
+        try { await call("POST", `${this.base}/chat/menu`, { id: menu.id, ...a }); setTimeout(() => this.pollScreen(), 400); }
+        catch (e) { toast(e.status === 409 ? e.message : `couldn't answer: ${e.message}`); lock(false); this.pollScreen(); }
+      };
+      this.menuWarn = this.warnBox();
+      this.menuEl.replaceChildren(
+        menu.title ? h("b", { class: "chat-menu-title" }, menu.title) : "",
+        menu.body ? h("pre", { class: "chat-menu-body" }, menu.body) : "",
+        this.menuWarn.el,
+        h("div", { class: `chat-opts${menu.options.length <= 4 ? " pin" : ""}` }, ...menu.options.map((o, i) => h("button", { class: "chat-opt", onclick: () => answer({ option: i }) },
+          h("span", { class: "chat-opt-text" }, o.label, o.hint ? h("span", { class: "muted" }, o.hint) : "")))),
+        menu.cancel ? h("div", { class: "chat-card-foot" }, h("button", { class: "small", onclick: () => answer({ cancel: true }) }, "Cancel (Esc)")) : "");
+    }
+    if (menu) this.menuWarn.update({ warning: menu.warning, explain, blocks_in_ms: menu.blocks_in === undefined ? undefined : menu.blocks_in * 1000 });
+    this.bannerLine();
+  }
+
+  /** Why Claude stopped: its warning, what a small model makes of the command, and when Claude blocks it by itself. */
+  warnBox() {
+    const el = h("div", { class: "chat-warn", hidden: true });
+    let deadline = 0, seen = false, timer = null;
+    const clock = h("div", { class: "chat-warn-clock" });
+    const tick = () => {
+      if (seen && !el.isConnected) { clearInterval(timer); timer = null; return; }
+      seen ||= el.isConnected;
+      const s = Math.max(0, Math.round((deadline - Date.now()) / 1000));
+      clock.textContent = s ? `Claude blocks this by itself in ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}` : "Claude is blocking this by itself";
+    };
+    const update = (r) => {
+      el.hidden = !r.warning && r.blocks_in_ms === undefined;
+      if (r.blocks_in_ms !== undefined) { deadline = Date.now() + r.blocks_in_ms; timer ??= setInterval(tick, 1000); tick(); }
+      const x = r.explain;
+      el.replaceChildren(
+        r.blocks_in_ms !== undefined ? clock : "",
+        x?.state === "pending" ? h("div", { class: "muted" }, h("span", { class: "chat-spin" }), " Working out what this does…")
+          : x?.state === "done" ? h("div", { class: "chat-warn-explain" }, h("div", {}, x.text), h("div", { class: "muted" }, "Summary by Haiku; it can be wrong. The command is what runs.")) : "",
+        r.warning ? h("div", { class: "chat-warn-text" }, h("b", {}, "Claude Code's warning: "), r.warning) : "");
+    };
+    return { el, update };
   }
 
   // ---------------------------------------------------------------- approvals (answered here or in the terminal, first wins)
@@ -360,7 +427,7 @@ class ChatView {
   renderCards() {
     const ids = new Set(this.requests.map((r) => r.id));
     for (const id of [...this.cardEls.keys()]) if (!ids.has(id)) this.cardEls.delete(id);
-    const els = this.requests.map((r) => { if (!this.cardEls.has(r.id)) this.cardEls.set(r.id, this.card(r)); return this.cardEls.get(r.id); });
+    const els = this.requests.map((r) => { if (!this.cardEls.has(r.id)) this.cardEls.set(r.id, this.card(r)); const el = this.cardEls.get(r.id); el.update?.(r); return el; });
     const cur = [...this.cardsEl.children];
     if (cur.length !== els.length || cur.some((c, i) => c !== els[i])) this.cardsEl.replaceChildren(...els);
     this.cardsEl.hidden = !els.length;
@@ -403,10 +470,16 @@ class ChatView {
   permissionCard(el, r, send) {
     const [title, ...body] = this.describeTool(r.tool_name, r.tool_input || {});
     el.append(h("div", { class: "chat-card-head" }, h("b", {}, title), r.mode && r.mode !== "default" ? h("span", { class: "chat-badge" }, r.mode) : ""), ...body);
+    // The warning and its explanation come a moment after the card; a note being typed stays as it is.
+    const warn = this.warnBox();
+    el.append(warn.el);
+    el.update = warn.update;
     const opts = [["Allow", () => send({ decision: "allow" })]];
     (r.suggestions || []).forEach((s, i) => opts.push([`Allow, and ${this.suggestionText(s)}`, () => send({ decision: "allow", suggestion: i })]));
     opts.push(["Deny", () => send({ decision: "deny" })]);
-    el.append(this.options(el, opts), this.noteRow("or deny and tell Claude what to do instead…", "Deny with note", (m) => send({ decision: "deny", message: m })));
+    const row = this.options(el, opts);
+    if (opts.length <= 4) row.classList.add("pin");
+    el.append(row, this.noteRow("or deny and tell Claude what to do instead…", "Deny with note", (m) => send({ decision: "deny", message: m })));
   }
 
   /** A permission card's title and what it shows: the command, the diff, the file, or the raw input. */
@@ -495,6 +568,8 @@ class ChatView {
     if (!this.pending.length) return;
     const norm = (s) => (s || "").replace(/\[Image #\d+\]/g, "").replace(/(^|\s)@\S+/g, " ").replace(/\s+/g, " ").trim();
     for (const it of upsert) {
+      // /compact shows as its divider, not as a message.
+      if (it.event === "compact") { this.pending = this.pending.filter((x) => x.state === "sending" || x.state === "failed" || !/^\/compact\b/.test(x.text)); continue; }
       if (it.kind !== "user" || it.notification) continue;
       const t = norm(it.text || it.command);
       const p = this.pending.find((x) => x.state !== "sending" && (it.startedAt || 0) >= x.at - 10_000 && (norm(x.text) ? t === norm(x.text) || t.includes(norm(x.text)) : true));
@@ -536,15 +611,10 @@ class ChatView {
       const turns = new Map();
       for (const it of all) { if (!turns.has(it.turnId)) turns.set(it.turnId, []); turns.get(it.turnId).push(it); }
       const order = [...turns.keys()];
-      // Everything before the last compaction is collapsed under its divider.
-      const lastCompact = all.filter((i) => i.kind === "event" && i.event === "compact").at(-1);
-      const pre = lastCompact ? order.filter((t) => turns.get(t).at(-1).ordinal < lastCompact.ordinal) : [];
       const els = [];
       if (this.hasEarlier) els.push(h("button", { class: "chat-earlier small", onclick: () => this.loadEarlier() }, "Load earlier messages"));
-      if (pre.length && !this.showPrecompact) els.push(h("button", { class: "chat-earlier small", onclick: () => { this.showPrecompact = true; this.render(); } }, `Show ${plural(pre.length, "turn")} from before the conversation was compacted`));
       const lastTurn = order.at(-1);
       for (const t of order) {
-        if (!this.showPrecompact && pre.includes(t)) continue;
         let el = this.turnEls.get(t);
         if (!el || this.dirty.has(t)) { el = this.renderTurn(t, turns.get(t), t === lastTurn); this.turnEls.get(t)?.replaceWith(el); this.turnEls.set(t, el); }
         els.push(el);
@@ -824,12 +894,25 @@ class ChatView {
   }
 
   renderEvent(it) {
-    if (it.event === "compact") return h("div", { class: "chat-divider" }, h("span", {}, it.text),
-      it.detail ? h("details", {}, h("summary", { class: "muted" }, "summary"), h("pre", { class: "chat-out" }, textOf(it.detail))) : "");
+    if (it.event === "compact") return this.renderCompact(it);
     if (it.event === "interrupt") return h("div", { class: "chat-event warn" }, "⏹ Interrupted");
     if (it.event === "error") return h("div", { class: "chat-event bad" }, h("span", {}, "⚠"), h("span", {}, it.text));
     if (it.event === "raw") return h("div", { class: "chat-raw muted", title: "an entry this version of lofiwave doesn't know yet" }, `· ${it.text}`);
     return h("div", { class: "chat-event info" }, h("pre", {}, it.text));
+  }
+
+  /** Where the conversation was compacted. What was said before stays above it; Claude goes on from the summary. */
+  renderCompact(it) {
+    const k = (n) => (n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
+    const facts = [it.auto ? "automatically" : "", it.preTokens && it.postTokens ? `${k(it.preTokens)} → ${k(it.postTokens)} tokens` : "", it.durationMs >= 1000 ? `took ${fmtDur(it.durationMs / 1000)}` : ""].filter(Boolean);
+    const key = `compact:${it.id}`;
+    const d = it.detail ? h("details", { class: "chat-compact-sum", open: this.expanded.has(key) }, h("summary", {}, "What Claude kept")) : "";
+    // Claude Code puts a preamble and the names of the tools used so far ahead of the summary itself.
+    const text = textOf(it.detail).replace(/^This session is being continued[\s\S]{0,8000}?(?:^|>|\s)Summary:\s*/, "");
+    const fill = () => { if (d.open && d.children.length < 2) d.append(h("div", { class: "chat-compact-text" }, markdown(text))); };
+    if (d) { d.addEventListener("toggle", () => { if (d.open) this.expanded.add(key); else this.expanded.delete(key); fill(); }); fill(); }
+    return h("div", { class: "chat-divider" }, h("span", {}, h("span", { class: "chat-compact-label" }, h("b", {}, "Conversation compacted"), facts.length ? ` · ${facts.join(" · ")}` : "")),
+      it.instructions ? h("div", {}, `Told to: ${it.instructions}`) : "", d);
   }
 
   renderPlan(it) {
@@ -1325,18 +1408,22 @@ class Composer {
       if (r.opens_menu || isMenuCommand(this.commands, text)) { v.dropPending(p.id); if (v.onTerminal) { toast(`${text.split(/\s/)[0]} opens a menu: it's in the terminal`, true); v.onTerminal(); } }
     } catch (e) {
       if (e.status === 409 && e.data?.draft !== undefined) { this.retrying = p; v.updatePending(p.id, { state: "sending", error: "" }); this.askDraft(e.data.draft); }
-      else v.updatePending(p.id, { state: "failed", error: e.message });
+      else {
+        if (e.status === 409 && e.data?.menu) { v.menuOpen = true; v.setStatus(v.status, v.waitingFor); }
+        v.updatePending(p.id, { state: "failed", error: e.message });
+      }
     } finally { this.sending = false; this.update(); }
   }
 
-  /** Someone left text in the terminal's input box without sending it: our paste would land after it. */
+  /** Someone (often someone else on this session) left text in the terminal's input box without sending it. */
   askDraft(draft) {
     const cancel = () => { this.ask.hidden = true; this.view.dropPending(this.retrying.id); this.retrying = null; this.input.focus(); };
     this.ask.hidden = false;
     this.ask.replaceChildren(
-      h("div", {}, h("b", {}, "The terminal has an unsent draft: "), h("span", { class: "chat-ask-draft" }, draft.length > 240 ? draft.slice(0, 240) + "…" : draft)),
+      h("div", {}, h("b", {}, "Someone has an unsent message in the terminal: "), h("span", { class: "chat-ask-draft" }, draft.length > 240 ? draft.slice(0, 240) + "…" : draft)),
       h("div", { class: "row" },
-        h("button", { class: "small primary", onclick: () => this.submit("replace") }, "Replace it"),
+        h("button", { class: "small primary", title: "their text goes back in the terminal's input box after yours is sent", onclick: () => this.submit("keep") }, "Send mine, keep theirs"),
+        h("button", { class: "small", onclick: () => this.submit("replace") }, "Replace theirs"),
         h("button", { class: "small", onclick: () => this.submit("append") }, "Add mine after it"),
         h("button", { class: "small", onclick: cancel }, "Cancel")));
   }
