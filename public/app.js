@@ -81,7 +81,7 @@ async function api(method, path, body) {
   try { res = await fetch("/api" + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) }); }
   catch (error) {
     const connection = $("#connection-status");
-    if (connection) { connection.textContent = "Offline · retrying"; connection.classList.remove("online"); }
+    if (connection) { connection.textContent = "Offline"; connection.title = "Offline · retrying"; connection.classList.remove("online"); }
     connectionLost();
     throw error;
   }
@@ -93,7 +93,12 @@ async function api(method, path, body) {
     throw new Error("unauthorized");
   }
   const connection = $("#connection-status");
-  if (connection) { connection.textContent = res.status < 500 ? "Connected" : "Server issue"; connection.classList.toggle("online", res.status < 500); }
+  if (connection) {
+    const ok = res.status < 500;
+    connection.textContent = ok ? "" : "Server issue";
+    connection.title = ok ? "Connected" : "Server issue";
+    connection.classList.toggle("online", ok);
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `${res.status} ${res.statusText}`);
   return data;
@@ -353,11 +358,30 @@ let consoleData = { live: [], asleep: [], headless: [], adoptable: [], ended: []
 let consoleView = localStorage.getItem("ac_console_view") === "ended" ? "ended" : "live", endedRun = null;
 const typeByName = (n) => types.find((t) => t.name === n);
 
-// ---------------------------------------------------------------- tabs
-// Main tabs: Sessions, Workflows, Connect, and Advanced, which holds the rest (processes, apps, runs, types, system, usage, stats).
+// ---------------------------------------------------------------- tabs & popover menus
 const ADVANCED = ["agents", "apps", "runs", "types", "system", "usage", "stats"];
-const TITLES = { console: "Sessions", watching: "Watching", workflows: "Workflows", keys: "Keys", connect: "Connect", settings: "Settings", agents: "Advanced", apps: "Advanced", runs: "Advanced", types: "Advanced", system: "Advanced", usage: "Advanced", stats: "Advanced" };
-$$("nav button").forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.tab)));
+const MORE_TABS = ["keys", "connect", "settings", ...ADVANCED];
+const TITLES = { console: "Sessions", watching: "Watching", workflows: "Workflows", keys: "Keys", connect: "Connect", settings: "Settings", agents: "Processes", apps: "Apps", runs: "Runs", types: "Types", system: "System", usage: "Plan usage", stats: "Stats" };
+function closeMenus(except = null) {
+  for (const m of $$(".menu-pop:not([hidden])")) {
+    if (m === except) continue;
+    m.hidden = true;
+    const btn = m.previousElementSibling;
+    if (btn?.hasAttribute("aria-expanded")) btn.setAttribute("aria-expanded", "false");
+  }
+}
+document.addEventListener("click", (e) => { if (!e.target.closest(".menu-wrap")) closeMenus(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeMenus(); });
+const moreBtn = $("#more-btn"), moreMenu = $("#more-menu");
+moreBtn.addEventListener("click", (e) => {
+  e.stopPropagation();
+  const open = moreMenu.hidden;
+  closeMenus(moreMenu);
+  moreMenu.hidden = !open;
+  moreBtn.setAttribute("aria-expanded", String(open));
+});
+$$("nav > button[data-tab]").forEach((b) => b.addEventListener("click", () => { closeMenus(); switchTab(b.dataset.tab); }));
+$$("#more-menu button[data-tab]").forEach((b) => b.addEventListener("click", () => { closeMenus(); switchTab(b.dataset.tab); }));
 $$("#subnav button").forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.sub)));
 function switchTab(name, push = true) {
   if (name === "advanced") name = ADVANCED.includes(localStorage.getItem("ac_advanced")) ? localStorage.getItem("ac_advanced") : "runs";
@@ -372,12 +396,12 @@ function switchTab(name, push = true) {
   $("#page-title").textContent = TITLES[name];
   $("#subnav").hidden = !advanced;
   $$("#subnav button").forEach((b) => { const on = b.dataset.sub === name; b.classList.toggle("active", on); b.setAttribute("aria-selected", String(on)); });
-  const navOf = advanced ? "advanced" : name;
-  $$("nav button").forEach((b) => { b.classList.toggle("active", b.dataset.tab === navOf); b.setAttribute("aria-current", b.dataset.tab === navOf ? "page" : "false"); });
+  $$("nav > button[data-tab]").forEach((b) => { b.classList.toggle("active", b.dataset.tab === name); b.setAttribute("aria-current", b.dataset.tab === name ? "page" : "false"); });
+  const inMore = MORE_TABS.includes(name);
+  moreBtn.classList.toggle("active", inMore);
+  $("#more-btn-label").textContent = inMore ? TITLES[name] : "More";
+  $$("#more-menu button[data-tab]").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
   $$(".tab").forEach((t) => t.classList.toggle("active", t.id === `tab-${name}`));
-  // Which tab you're on is view state, not a location: only run/session deep links go in the URL, so
-  // reopening the console doesn't drop you back into whatever you last inspected. Sessions puts the
-  // selected session back once it loads (syncConsoleHash).
   if (push && location.hash) history.replaceState(null, "", location.pathname);
   refresh();
 }
@@ -1647,13 +1671,36 @@ function selectEndedRun(run) {
 /** The Live / Ended switch at the top of the rail. */
 function railTabs() {
   const tab = (view, label) => h("button", { role: "tab", class: consoleView === view ? "active" : "", "aria-selected": String(consoleView === view), onclick: () => setConsoleView(view) }, label);
-  return h("div", { class: "subnav rail-tabs", role: "tablist", "aria-label": "Sessions" }, tab("live", `Live ${consoleData.live.length}`), tab("ended", "Ended"));
+  return h("div", { class: "subnav rail-tabs", role: "tablist", "aria-label": "Sessions" }, tab("live", `Live${consoleData.live.length ? ` ${consoleData.live.length}` : ""}`), tab("ended", "Ended"));
 }
-/** The drawer's top row: close, Live / Ended, and Resume. */
+let railQuery = "";
+const folderOf = (cwd) => (cwd ? baseName(cwd) : "");
+const railMatches = (r) => {
+  if (!railQuery) return true;
+  const q = railQuery.toLowerCase();
+  return runLabel(r).toLowerCase().includes(q) || (r.cwd || "").toLowerCase().includes(q) || (r.workflow_name || "").toLowerCase().includes(q) || (r.type_name || "").toLowerCase().includes(q);
+};
+function railGroupState(key, fallback) {
+  try { const v = sessionStorage.getItem(`ac_rg_${key}`); return v === null ? fallback : v === "1"; } catch { return fallback; }
+}
+function railGroup(key, label, items, defaultOpen = false) {
+  if (!items.length) return "";
+  const d = h("details", { class: "rail-group", open: railQuery ? true : railGroupState(key, defaultOpen) },
+    h("summary", { class: "rail-group-head" }, label),
+    h("div", { class: "rail-group-body" }, ...items));
+  d.addEventListener("toggle", () => { try { sessionStorage.setItem(`ac_rg_${key}`, d.open ? "1" : "0"); } catch {} });
+  return d;
+}
+/** The drawer's top row: Live / Ended, Resume, and mobile close. */
 const railBar = () => h("div", { class: "rail-bar" },
-  h("button", { class: "drawer-x", "aria-label": "Close the session list", onclick: () => setDrawer(false) }, "×"),
   railTabs(),
-  h("button", { class: "small rail-resume", title: "Reopen a claude or codex session from its id", onclick: openResumeDialog }, "Resume"));
+  h("button", { class: "small rail-resume", title: "Resume a session by ID", onclick: openResumeDialog }, "Resume"),
+  h("button", { class: "drawer-x", "aria-label": "Close session list", onclick: () => setDrawer(false) }, "×"));
+function railSearchBox() {
+  const input = h("input", { id: "rail-filter", class: "rail-search", type: "search", placeholder: "Filter sessions… (⌘K)", "aria-label": "Filter sessions", value: railQuery, autocomplete: "off", spellcheck: "false" });
+  input.addEventListener("input", () => { railQuery = input.value.trim(); railSig = ""; renderRail(); });
+  return h("div", { class: "rail-search-wrap" }, input);
+}
 
 // ---------------------------------------------------------------- the session drawer
 // The session list opens from the left with ☰. On a wide screen it docks beside the session and stays open while you
@@ -1738,58 +1785,87 @@ function pinGroups(runs, rest, item) {
 
 function renderRail() {
   const { live, asleep, headless, adoptable, ended } = consoleData;
-  const sig = JSON.stringify([consoleView, asleep.map((r) => [r.id, runLabel(r), r.pinned_at]), live.map((r) => [r.id, runLabel(r), r.pinned_at]), headless.map((r) => [r.id, runLabel(r)]), adoptable.map((p) => [p.pid, p.session?.session_id || "", p.session?.web_url || "", p.live_run]), ended.map((r) => [r.id, runLabel(r), r.pinned_at])]);
+  const sig = JSON.stringify([consoleView, railQuery, asleep.map((r) => [r.id, runLabel(r), r.pinned_at]), live.map((r) => [r.id, runLabel(r), r.pinned_at]), headless.map((r) => [r.id, runLabel(r)]), adoptable.map((p) => [p.pid, p.session?.session_id || "", p.session?.web_url || "", p.live_run]), ended.map((r) => [r.id, runLabel(r), r.pinned_at])]);
   if (sig === railSig) return patchRail();
   railSig = sig;
   if (consoleView === "ended") return fillRail(endedRail());
-  fillRail([
-    ...pinGroups(live, "Live", (r) => pinnable(r, h("button", { class: `rail-item tile ${consoleRun?.id === r.id ? "active" : ""} ${actOf(r) === "waiting_input" ? "needs" : ""}`, "data-run": r.id, "aria-current": consoleRun?.id === r.id ? "true" : "false", onclick: () => selectConsoleRun(r) },
-      h("div", { class: `tile-act ${actOf(r)}` }, h("span", { class: `dot ${actOf(r)}` }), h("span", { class: "tile-act-text" }, tileAct(r))),
-      h("div", { class: "rail-title" }, runLabel(r)),
-      meter(r),
-      h("div", { class: "rail-sub" }, r.workflow_name ? h("span", { class: "wf-tag" }, `⌁ ${r.workflow_name}`) : "", groupTag(r), `${r.type_name} · ${shortCwd(r.cwd)}`),
-      h("div", { class: "rail-sub dim rail-up" }, railUp(r)),
+  const fLive = live.filter(railMatches);
+  const fAsleep = asleep.filter(railMatches);
+  const fHeadless = headless.filter(railMatches);
+  const fAdoptable = adoptable.filter((p) => {
+    if (!railQuery) return true;
+    const q = railQuery.toLowerCase();
+    return (p.session?.title || p.session?.name || p.type || "").toLowerCase().includes(q) || (p.cwd || "").toLowerCase().includes(q);
+  });
+  const liveCard = (r) => pinnable(r, h("button", {
+    class: `rail-item tile ${consoleRun?.id === r.id ? "active" : ""} ${actOf(r) === "waiting_input" ? "needs" : ""}`,
+    "data-run": r.id, "aria-current": consoleRun?.id === r.id ? "true" : "false",
+    title: `${runLabel(r)}\n${shortCwd(r.cwd)}`,
+    onclick: () => selectConsoleRun(r),
+  },
+    h("div", { class: "rail-row-top" },
+      h("span", { class: `dot ${actOf(r)}` }),
+      h("span", { class: "rail-title" }, runLabel(r)),
+    ),
+    h("div", { class: "rail-row-sub" },
+      h("span", { class: "rail-folder", title: shortCwd(r.cwd) }, r.workflow_name ? `⌁ ${r.workflow_name} · ` : "", folderOf(r.cwd) || r.type_name),
+      h("span", { class: `rail-state tile-act-text ${actOf(r)}` }, shortAct(r)),
+    ),
+  ));
+  const asleepCard = (r) => pinnable(r, h("button", {
+    class: `rail-item tile asleep ${consoleRun?.id === r.id ? "active" : ""}`,
+    "data-asleep": r.id, "aria-current": consoleRun?.id === r.id ? "true" : "false",
+    title: `${runLabel(r)}\n${shortCwd(r.cwd)}`,
+    onclick: () => selectConsoleRun(r),
+  },
+    h("div", { class: "rail-row-top" },
+      h("span", { class: "dot" }),
+      h("span", { class: "rail-title" }, runLabel(r)),
+    ),
+    h("div", { class: "rail-row-sub" },
+      h("span", { class: "rail-folder" }, folderOf(r.cwd) || r.type_name),
+      h("span", { class: "rail-state tile-act-text" }, "asleep"),
+    ),
+  ));
+  const items = [
+    ...pinGroups(fLive, "Live", liveCard),
+    railQuery && !fLive.length && !fAsleep.length && !fHeadless.length && !fAdoptable.length
+      ? h("div", { class: "rail-empty muted" }, `No sessions matching “${railQuery}”`) : "",
+    railGroup("asleep", `Asleep (${fAsleep.length})`, fAsleep.map(asleepCard), !fLive.length),
+    railGroup("headless", `Log only (${fHeadless.length})`, fHeadless.map((r) => h("a", { class: "rail-item flat", "data-key": `run-${r.id}`, href: `#runs/${r.id}`, onclick: (e) => { e.preventDefault(); openRun(r.id); } },
+      h("div", { class: "rail-row-top" }, h("span", { class: "rail-title" }, runLabel(r))),
+      h("div", { class: "rail-row-sub" }, h("span", { class: "rail-folder" }, `${r.type_name} · #${r.id}`)),
     ))),
-    h("button", { class: "tile-new", "data-key": "new", onclick: () => { drawerPicked(); openStartDialog({ kind: "agent" }); } }, h("span", { "aria-hidden": "true" }, "+"), "Start a session"),
-    asleep.length ? h("div", { class: "rail-head" }, h("span", { title: "idle for a while, so their processes were stopped to free memory; a message wakes them" }, `${asleep.length} asleep`)) : "",
-    ...asleep.map((r) => pinnable(r, h("button", { class: `rail-item tile asleep ${consoleRun?.id === r.id ? "active" : ""}`, "data-asleep": r.id, "aria-current": consoleRun?.id === r.id ? "true" : "false", onclick: () => selectConsoleRun(r) },
-      h("div", { class: "tile-act" }, h("span", { class: "dot" }), h("span", { class: "tile-act-text" }, asleepFor(r))),
-      h("div", { class: "rail-title" }, runLabel(r)),
-      h("div", { class: "rail-sub" }, `${r.type_name} · ${shortCwd(r.cwd)}`),
-    ))),
-    headless.length ? h("div", { class: "rail-head" }, h("span", {}, `${headless.length} running · log only`)) : "",
-    ...headless.map((r) => h("a", { class: "rail-item flat", "data-key": `run-${r.id}`, href: `#runs/${r.id}`, onclick: (e) => { e.preventDefault(); openRun(r.id); } },
-      h("div", { class: "rail-title" }, runLabel(r)),
-      h("div", { class: "rail-sub" }, `${r.type_name} · run #${r.id} · log only`),
-    )),
-    adoptable.length ? h("div", { class: "rail-head" }, h("span", { title: "on this machine, but the console did not start them, so there is no pane to type into" }, `${adoptable.length} started outside the console`)) : "",
-    ...adoptable.map((p) => h("div", { class: "rail-item flat", "data-key": `pid-${p.pid}` },
-      h("div", { class: "rail-title" }, h("span", { class: `dot ${p.session?.status || ""}`, title: p.session?.status || "" }), p.session?.title || p.session?.name || `${p.type} · pid ${p.pid}`),
-      h("div", { class: "rail-sub" }, `${p.type} · ${shortCwd(p.cwd) || "?"}`),
-      h("div", { class: "rail-sub dim" }, `pid ${p.pid} · ${originOf(p)}`, p.session?.web_url ? h("a", { href: p.session.web_url, target: "_blank", style: "margin-left:8px" }, "web ↗") : ""),
+    railGroup("adoptable", `Outside lofiwave (${fAdoptable.length})`, fAdoptable.map((p) => h("div", { class: "rail-item flat", "data-key": `pid-${p.pid}` },
+      h("div", { class: "rail-row-top" }, h("span", { class: `dot ${p.session?.status || ""}` }), h("span", { class: "rail-title" }, p.session?.title || p.session?.name || `${p.type} · pid ${p.pid}`)),
+      h("div", { class: "rail-row-sub" }, h("span", { class: "rail-folder", title: shortCwd(p.cwd) }, `${folderOf(p.cwd) || "?"} · ${originOf(p)}`)),
       p.live_run
-        ? h("div", { class: "row", style: "gap:6px" },
-            h("button", { class: "small primary", title: "this conversation is already open here; this process is a second copy of it", onclick: () => selectConsoleRunId(p.live_run) }, `Open run #${p.live_run}`),
-            h("button", { class: "small danger", onclick: () => confirmDo(`Stop pid ${p.pid}? The conversation stays open in run #${p.live_run}.`, async () => { await del(`/processes/${p.pid}`); toast("SIGTERM sent", true); loadConsole(); }) }, "Stop this copy"))
+        ? h("div", { class: "row", style: "gap:6px;margin-top:4px" },
+            h("button", { class: "small primary", onclick: () => selectConsoleRunId(p.live_run) }, `Open #${p.live_run}`),
+            h("button", { class: "small danger", onclick: () => confirmDo(`Stop pid ${p.pid}?`, async () => { await del(`/processes/${p.pid}`); toast("SIGTERM sent", true); loadConsole(); }) }, "Stop copy"))
       : p.session?.session_id
-        ? h("div", { class: "row", style: "gap:6px" },
-            h("button", { class: "small", title: "stop it and reopen the conversation in a tmux pane here, so it can be driven from the browser", onclick: () => takeOver(p) }, "Take over here"),
+        ? h("div", { class: "row", style: "gap:6px;margin-top:4px" },
+            h("button", { class: "small", onclick: () => takeOver(p) }, "Take over"),
             chatBtn(p.session),
             remoteControlBtn(p.pid, p.session, Boolean(p.session.tmux)))
-        : h("div", { class: "rail-sub dim" }, "no session id — can't take over"),
-    )),
-  ]);
+        : h("div", { class: "rail-sub dim" }, "no session id"),
+    ))),
+  ];
+  fillRail(items);
 }
 
 /**
- * Put new cards in the rail without moving what you're looking at. The scrolling strip is kept (a fresh one starts
- * at the top), and when you've scrolled down, the first card in view stays where it was even if a session opened or
- * closed above it. Cards that weren't there before fade in. Switching Live / Ended starts the list at the top.
+ * Put new cards in the rail without moving what you're looking at or losing search focus.
  */
 function fillRail(items) {
-  const rail = $("#session-rail"), old = $(".rail-strip", rail);
+  const rail = $("#session-rail"), old = $(".rail-strip", rail), search = $("#rail-filter", rail);
+  const total = consoleView === "ended" ? consoleData.ended.length : consoleData.live.length + consoleData.asleep.length;
   if (!old || old.dataset.view !== consoleView) {
-    return rail.replaceChildren(railBar(), h("div", { class: "rail-strip", "data-view": consoleView }, ...items));
+    return rail.replaceChildren(
+      railBar(),
+      total > 3 || railQuery ? railSearchBox() : "",
+      h("div", { class: "rail-strip", "data-view": consoleView }, ...items.flat().filter(Boolean)),
+    );
   }
   const keyed = () => [...old.children].filter((el) => el.dataset.key);
   const seen = new Set(keyed().map((el) => el.dataset.key));
@@ -1797,6 +1873,8 @@ function fillRail(items) {
   const anchor = old.scrollTop > 0 ? keyed().find((el) => el.getBoundingClientRect().bottom > top) : null;
   const off = anchor ? anchor.getBoundingClientRect().top - top : 0, scroll = old.scrollTop;
   rail.firstElementChild?.replaceWith(railBar());
+  if ((total > 3 || railQuery) && !search) rail.firstElementChild.after(railSearchBox());
+  else if (total <= 3 && !railQuery && search) search.parentElement.remove();
   old.replaceChildren(...items.flat().filter((c) => c != null && c !== false && c !== ""));
   old.scrollTop = scroll;
   const again = anchor && keyed().find((el) => el.dataset.key === anchor.dataset.key);
@@ -1805,13 +1883,22 @@ function fillRail(items) {
 }
 
 function endedRail() {
-  const { ended } = consoleData;
-  if (!ended.length) return [h("div", { class: "rail-head" }, h("span", {}, "Nothing ended yet"))];
-  return pinGroups(ended, "Ended", (r) => pinnable(r, h("button", { class: `rail-item tile ${endedRun?.id === r.id ? "active" : ""}`, "data-ended": r.id, "aria-current": endedRun?.id === r.id ? "true" : "false", onclick: () => selectEndedRun(r) },
-    h("div", { class: "tile-act" }, h("span", { class: "dot" }), h("span", {}, r.status && r.status !== "success" ? r.status : "ended")),
-    h("div", { class: "rail-title" }, runLabel(r)),
-    h("div", { class: "rail-sub" }, r.workflow_name ? h("span", { class: "wf-tag" }, `⌁ ${r.workflow_name}`) : "", groupTag(r), `${r.type_name} · ${shortCwd(r.cwd)}${byWho(r)}`),
-    h("div", { class: "rail-sub dim" }, endedWhen(r)),
+  const ended = consoleData.ended.filter(railMatches);
+  if (!ended.length) return [h("div", { class: "rail-empty muted" }, railQuery ? `No ended sessions matching “${railQuery}”` : "No ended sessions yet")];
+  return pinGroups(ended, "Ended", (r) => pinnable(r, h("button", {
+    class: `rail-item tile ${endedRun?.id === r.id ? "active" : ""}`,
+    "data-ended": r.id, "aria-current": endedRun?.id === r.id ? "true" : "false",
+    title: `${runLabel(r)}\n${shortCwd(r.cwd)}`,
+    onclick: () => selectEndedRun(r),
+  },
+    h("div", { class: "rail-row-top" },
+      h("span", { class: "dot" }),
+      h("span", { class: "rail-title" }, runLabel(r)),
+    ),
+    h("div", { class: "rail-row-sub" },
+      h("span", { class: "rail-folder" }, folderOf(r.cwd) || r.type_name),
+      h("span", { class: "rail-state" }, r.ended_at ? fmtRel(r.ended_at) : "ended"),
+    ),
   )));
 }
 const endedWhen = (r) => `ended ${r.ended_at ? fmtRel(r.ended_at) : "?"}` + (r.ended_at ? ` · ran ${fmtDur((r.ended_at - r.started_at) / 1000)}` : "") + (r.status && r.status !== "success" ? ` · ${r.status}` : "");
@@ -1870,13 +1957,60 @@ const turnBackOn = (r) => guard(async () => {
 let endedChat = null;
 function closeEndedChat() { endedChat?.close(); endedChat = null; }
 
+/** Clean overflow menu (`⋯`) for secondary session actions and metadata. */
+function paneMenu(r, { mode = "", asleep = false, ended = false } = {}) {
+  const s = sessOf(r);
+  const tokenQ = token ? `?token=${encodeURIComponent(token)}` : "";
+  const items = [];
+  const metaLines = [
+    `${r.type_name}${s?.model ? ` · ${s.model.replace(/^claude-/, "")}` : ""}${byWho(r)}`,
+    shortCwd(r.cwd),
+    ended ? endedWhen(r) : asleep ? asleepFor(r) : h("span", { id: "pane-up" }, `up ${fmtDur((Date.now() - r.started_at) / 1000)}`),
+  ];
+  items.push(h("div", { class: "menu-info" },
+    ...metaLines.map((line) => h("div", { class: "menu-info-line" }, line)),
+    s?.session_id ? h("button", { type: "button", class: "menu-copy-id mono", title: "Copy session ID", onclick: () => { closeMenus(); copy(s.session_id, "session ID"); } }, `ID: ${shortId(s.session_id)}`) : "",
+  ));
+  items.push(h("hr", { class: "menu-sep" }));
+  if (mode === "terminal") {
+    items.push(h("button", { type: "button", role: "menuitem", id: "select-btn", onclick: () => { closeMenus(); toggleSelect(); } }, selectLabel()));
+    items.push(h("button", { type: "button", role: "menuitem", id: "full-btn-menu", onclick: () => { closeMenus(); toggleFull(); } }, fullLabel()));
+  }
+  if (!ended && !asleep && r.pid && s?.agent === "claude" && !s.web_url) {
+    items.push(h("button", { type: "button", role: "menuitem", onclick: () => { closeMenus(); enableRemote(r.pid, s, true); } }, "Enable Remote Control"));
+  }
+  if (s?.transcript_path && (ended || asleep)) {
+    items.push(h("a", { class: "menu-link", role: "menuitem", href: `/api/runs/${r.id}/sessions/${encodeURIComponent(s.session_id)}/transcript${tokenQ}`, target: "_blank", onclick: () => closeMenus() }, "Download transcript"));
+  }
+  items.push(h("button", { type: "button", role: "menuitem", onclick: () => { closeMenus(); openRun(r.id); } }, "Run details"));
+  if (!ended && !asleep && s?.agent === "claude") {
+    items.push(h("button", { type: "button", role: "menuitem", onclick: () => { closeMenus(); guard(async () => { await post(`/runs/${r.id}/sleep`); await loadConsole(); })(); } }, "Put to sleep"));
+  }
+  if (!ended) {
+    items.push(h("hr", { class: "menu-sep" }));
+    items.push(h("button", { type: "button", role: "menuitem", class: "menu-danger", onclick: () => {
+      closeMenus();
+      if (asleep) guard(async () => { await post(`/runs/${r.id}/kill`); await loadConsole(); })();
+      else confirmDo(`Stop "${runLabel(r)}" (run #${r.id})?`, async () => { await post(`/runs/${r.id}/kill`); toast("stopped", true); consoleRun = null; railSig = paneSig = ""; loadConsole(); });
+    } }, asleep ? "Move to Ended" : "Stop session"));
+  }
+  const pop = h("div", { class: "menu-pop menu-pop-right", role: "menu", hidden: true }, ...items);
+  const btn = h("button", { type: "button", class: "small icon-btn", "aria-label": "Session options", "aria-haspopup": "menu", "aria-expanded": "false", onclick: (e) => {
+    e.stopPropagation();
+    const open = pop.hidden;
+    closeMenus(pop);
+    pop.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+  } }, "⋯");
+  return h("div", { class: "menu-wrap" }, btn, pop);
+}
+
 /**
  * An ended session, read-only: a Claude conversation in the same chat view as a live one, else the messages from
  * its transcript, else the terminal log saved when it stopped.
  */
 function endedPaneFor(r) {
   const s = sessOf(r), asleep = isAsleep(r);
-  const tokenQ = token ? `?token=${encodeURIComponent(token)}` : "";
   closeEndedChat();
   let body;
   if (chatable(r) && s?.session_id) {
@@ -1902,18 +2036,13 @@ function endedPaneFor(r) {
   return [
     h("div", { class: "pane-head" },
       h("div", { class: "pane-id" },
-        h("h2", {}, runLabel(r)),
-        h("div", { class: "pane-meta muted" },
-          `${r.type_name} · ${shortCwd(r.cwd)}${byWho(r)} · ${asleep ? asleepFor(r) : endedWhen(r)}`, s?.model ? ` · ${s.model}` : "",
-          s?.session_id ? h("code", { class: "mono", title: s.session_id }, shortId(s.session_id)) : "",
-        ),
+        h("h2", { title: runLabel(r) }, h("span", { class: "dot" }), h("span", { id: "pane-label" }, runLabel(r))),
+        h("span", { class: "pane-folder muted", title: shortCwd(r.cwd) }, folderOf(r.cwd) || r.type_name),
       ),
       h("div", { class: "row pane-actions" },
-        asleep ? h("button", { class: "small primary", title: "start its process again without sending anything", onclick: (e) => { const b = e.currentTarget; b.disabled = true; guard(async () => { await showWoken((await post(`/runs/${r.id}/wake`)).id); })().finally(() => (b.disabled = false)); } }, "Wake")
-          : h("button", { class: "small primary", title: s?.session_id ? `${s.resume_cmd} — in a new terminal here` : "run the same command again", onclick: () => turnBackOn(r) }, "Turn back on"),
-        s?.transcript_path ? h("a", { href: `/api/runs/${r.id}/sessions/${encodeURIComponent(s.session_id)}/transcript${tokenQ}`, target: "_blank" }, h("button", { class: "small" }, "Transcript")) : "",
-        h("button", { class: "small", title: "the full run record: command, env, log, sessions", onclick: () => openRun(r.id) }, "Details"),
-        asleep ? h("button", { class: "small", title: "move it to Ended", onclick: () => guard(async () => { await post(`/runs/${r.id}/kill`); await loadConsole(); })() }, "End") : "",
+        asleep ? h("button", { class: "small primary", title: "Start its process again", onclick: (e) => { const b = e.currentTarget; b.disabled = true; guard(async () => { await showWoken((await post(`/runs/${r.id}/wake`)).id); })().finally(() => (b.disabled = false)); } }, "Wake")
+          : h("button", { class: "small primary", title: s?.session_id ? `${s.resume_cmd} — in a new terminal here` : "Run the same command again", onclick: () => turnBackOn(r) }, "Turn back on"),
+        paneMenu(r, { asleep, ended: !asleep }),
       ),
     ),
     body,
@@ -1932,7 +2061,14 @@ function originOf(p) {
 /** What a live run is doing (working / idle / waiting_input), from the run itself, else its session's own status. */
 const actOf = (r) => r.activity || sessOf(r)?.status || "";
 const ACT_LABEL = { working: "working", idle: "idle", waiting_input: "needs you", busy: "working", waiting: "needs you", shell: "idle" };
-/** The tile's status line: "working · 4m", "idle · shells · 2h" (background shells still running). */
+/** Short status word for the clean 2-line sidebar row. */
+const shortAct = (r) => {
+  const a = actOf(r);
+  if (a === "waiting_input" || a === "waiting") return "needs you";
+  if (a === "working" || a === "busy") return "working";
+  if (r.background_shells || (!r.activity && sessOf(r)?.status === "shell")) return "shells";
+  return "";
+};
 const tileAct = (r) => (ACT_LABEL[actOf(r)] || "running") + (r.background_shells || (!r.activity && sessOf(r)?.status === "shell") ? " · shells" : "") + (ACT_LABEL[r.activity] && r.activity_since ? ` · ${fmtDur((Date.now() - r.activity_since) / 1000)}` : "");
 // Who started it goes here, not after the folder, where a long path would cut it off.
 const railUp = (r) => `up ${fmtDur((Date.now() - r.started_at) / 1000)}${byWho(r)}` + (sessOf(r)?.model ? ` · ${sessOf(r).model.replace(/^claude-/, "")}` : "");
@@ -1971,7 +2107,7 @@ function meterBars(r) {
 }
 const meter = (r) => h("span", { class: "meter", "aria-hidden": "true" }, ...meterBars(r).map((b) => h("i", { class: b.cls, style: `height:${b.pct}%` })));
 
-/** Keep the live bits fresh (working/idle, uptime, meter) without touching the DOM structure. */
+/** Keep the live bits fresh (working/idle, active state) without touching the DOM structure. */
 function patchRail() {
   for (const el of $$("#session-rail [data-ended]")) {
     const selected = String(endedRun?.id) === el.dataset.ended;
@@ -1983,25 +2119,19 @@ function patchRail() {
     if (!el) continue;
     el.classList.toggle("active", consoleRun?.id === r.id);
     el.setAttribute("aria-current", consoleRun?.id === r.id ? "true" : "false");
-    $(".tile-act-text", el).textContent = asleepFor(r);
   }
   for (const r of consoleData.live) {
     const el = $(`#session-rail [data-run="${r.id}"]`);
     if (!el) continue;
     const selected = consoleRun?.id === r.id;
+    const a = actOf(r);
     el.classList.toggle("active", selected);
-    el.classList.toggle("needs", actOf(r) === "waiting_input");
+    el.classList.toggle("needs", a === "waiting_input");
     el.setAttribute("aria-current", selected ? "true" : "false");
-    const act = $(".tile-act", el);
-    if (act) act.className = `tile-act ${actOf(r)}`;
     const dot = $(".dot", el);
-    if (dot) dot.className = `dot ${actOf(r)}`;
+    if (dot) dot.className = `dot ${a}`;
     const text = $(".tile-act-text", el);
-    if (text) text.textContent = tileAct(r);
-    const up = $(".rail-up", el);
-    if (up) up.textContent = railUp(r);
-    const bars = $$(".meter i", el);
-    meterBars(r).forEach((b, i) => { if (bars[i]) { bars[i].className = b.cls; bars[i].style.height = `${b.pct}%`; } });
+    if (text) { text.textContent = shortAct(r); text.className = `rail-state tile-act-text ${a}`; }
   }
 }
 
@@ -2096,22 +2226,14 @@ function paneFor(r) {
   return [
     h("div", { class: "pane-head" },
       h("div", { class: "pane-id" },
-        h("h2", {}, h("span", { id: "pane-dot", class: `dot ${s?.status || ""}`, title: s?.status || "" }), h("span", { id: "pane-label" }, runLabel(r))),
-        s?.model ? h("span", { class: "chip mono" }, s.model.replace(/^claude-/, "")) : "",
-        s?.web_url ? h("a", { class: "chip ok", href: s.web_url, target: "_blank", title: "open this session on claude.ai" }, "Remote Control ↗") : "",
-        h("div", { class: "pane-meta muted" },
-          `${r.type_name} · ${shortCwd(r.cwd)}${byWho(r)} · `, h("span", { id: "pane-up" }, `up ${fmtDur((Date.now() - r.started_at) / 1000)}`),
-          s?.session_id ? h("code", { class: "mono", title: s.session_id }, shortId(s.session_id)) : "",
-        ),
+        h("h2", { title: runLabel(r) }, h("span", { id: "pane-dot", class: `dot ${s?.status || ""}`, title: s?.status || "" }), h("span", { id: "pane-label" }, runLabel(r))),
+        h("span", { class: "pane-folder muted", title: shortCwd(r.cwd) }, folderOf(r.cwd) || r.type_name),
+        s?.web_url ? h("a", { class: "chip ok", href: s.web_url, target: "_blank", title: "Open this session on claude.ai" }, "Remote ↗") : "",
       ),
       h("div", { class: "row pane-actions" },
         viewSwitch(r, mode),
-        mode === "terminal" ? h("button", { class: "small", id: "select-btn", title: "turn the mouse into a plain text selector: drag to select, it's copied when you let go; click again to give the mouse back to tmux", onclick: () => toggleSelect() }, selectLabel()) : "",
-        mode === "terminal" ? h("button", { class: "small", id: "full-btn", title: "hide the top bar and session list, terminal edge to edge (Ctrl+Shift+F)", onclick: () => toggleFull() }, fullLabel()) : "",
-        s?.web_url ? "" : remoteControlBtn(r.pid, s, true),
-        h("button", { class: "small", title: "the full run record: command, env, log, sessions", onclick: () => openRun(r.id) }, "Details"),
-        s?.agent === "claude" ? h("button", { class: "small", title: "stop its process to free memory; the next message wakes it", onclick: () => guard(async () => { await post(`/runs/${r.id}/sleep`); await loadConsole(); })() }, "Sleep") : "",
-        h("button", { class: "small danger", onclick: () => confirmDo(`Stop "${runLabel(r)}" (run #${r.id})?`, async () => { await post(`/runs/${r.id}/kill`); toast("stopped", true); consoleRun = null; railSig = paneSig = ""; loadConsole(); }) }, "Stop"),
+        mode === "terminal" ? h("button", { class: "small icon-btn", id: "full-btn", title: "Full screen (Ctrl+Shift+F)", "aria-label": "Toggle full screen", onclick: () => toggleFull() }, document.body.classList.contains("term-full") ? "⤡" : "⤢") : "",
+        paneMenu(r, { mode }),
       ),
     ),
     mode === "terminal" ? h("div", { id: "console-term", class: "term" }, h("span", { class: "term-status" }, "connecting…")) : h("div", { id: "console-chat" }),
@@ -2151,18 +2273,23 @@ function toggleSelect(on = !selectMode) {
 }
 
 // ---------------------------------------------------------------- full screen (terminal only)
-const fullLabel = () => (document.body.classList.contains("term-full") ? "⤡ Exit full screen" : "⤢ Full screen");
+const fullLabel = () => (document.body.classList.contains("term-full") ? "Exit full screen" : "Full screen");
+function syncFullButtons() {
+  const on = document.body.classList.contains("term-full");
+  const b = $("#full-btn"); if (b) b.textContent = on ? "⤡" : "⤢";
+  const m = $("#full-btn-menu"); if (m) m.textContent = fullLabel();
+}
 function toggleFull(on = !document.body.classList.contains("term-full")) {
   document.body.classList.toggle("term-full", on);
   try { localStorage.setItem("ac_term_full", on ? "1" : ""); } catch {}
-  const b = $("#full-btn"); if (b) b.textContent = fullLabel();
+  syncFullButtons();
   liveTerm?.term.focus();
 }
 // Full screen only makes sense with a terminal on screen: drop it when there isn't one, restore it when there is.
 function syncFull(hasTerm) {
   let want = false; try { want = localStorage.getItem("ac_term_full") === "1"; } catch {}
   document.body.classList.toggle("term-full", hasTerm && want);
-  const b = $("#full-btn"); if (b) b.textContent = fullLabel();
+  syncFullButtons();
 }
 
 // ---------------------------------------------------------------- live terminal (xterm.js ⟷ websocket ⟷ tmux attach)
@@ -2564,9 +2691,13 @@ const chatBtn = (s) => (s?.agent === "claude" && s.session_id ? h("button", { cl
 function emptyPane() {
   const n = consoleData.adoptable.length;
   return h("div", { class: "pane-empty" },
-    h("h2", {}, "No live sessions"),
-    h("div", { class: "row" }, h("button", { class: "primary", onclick: () => openStartDialog({ kind: "agent" }) }, "+ New session"), h("button", { onclick: openResumeDialog }, "Resume by ID")),
-    n ? h("p", { class: "muted" }, `${n} running elsewhere on this machine — take one over from the list.`) : "",
+    h("img", { src: "/logo.png", alt: "", width: 44, height: 44, class: "empty-mark" }),
+    h("h2", {}, "Start a session"),
+    h("p", { class: "muted" }, "Run an agent in any folder and follow along here."),
+    h("div", { class: "row" },
+      h("button", { class: "primary", onclick: () => openStartDialog({ kind: "agent" }) }, "+ New session"),
+      h("button", { onclick: openResumeDialog }, "Resume by ID")),
+    n ? h("p", { class: "muted" }, `${n} running outside lofiwave — open the sidebar to take one over.`) : "",
   );
 }
 
@@ -2714,7 +2845,6 @@ document.addEventListener("visibilitychange", () => !document.hidden && refresh(
   else switchTab(m && ($(`#tab-${m[1]}`) || m[1] === "advanced") ? m[1] : "console", false);
 })();
 
-$("#refresh-btn").onclick = () => { refresh(); loadSystem(); };
 $("#new-session-btn").onclick = () => openStartDialog({ kind: "agent" });
 window.addEventListener("hashchange", () => {
   const [tab, id] = location.hash.slice(1).split("/");
@@ -2722,4 +2852,13 @@ window.addEventListener("hashchange", () => {
   else if ((tab === "sessions" || tab === "console") && /^\d+$/.test(id || "")) openSessionLink(Number(id));
   else if ($(`#tab-${tab}`) || tab === "advanced") { if (selectedRun) closeRun(false); switchTab(tab, false); }
 });
-document.addEventListener("keydown", e => { if (e.key === "Escape" && selectedRun && !$("dialog[open]")) closeRun(); });
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && selectedRun && !$("dialog[open]")) closeRun();
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k" && !$("dialog[open]")) {
+    e.preventDefault();
+    if (!drawerShown()) setDrawer(true);
+    let inp = $("#rail-filter");
+    if (!inp) { railQuery = ""; const rail = $("#session-rail"); if (rail?.firstElementChild) { rail.firstElementChild.after(railSearchBox()); inp = $("#rail-filter"); } }
+    inp?.focus(); inp?.select();
+  }
+});
