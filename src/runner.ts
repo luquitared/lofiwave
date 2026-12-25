@@ -153,8 +153,29 @@ function stopEntry(entry: LiveEntry, force: boolean): Promise<void> {
 /** Where a run is asked to leave its results (LOFIWAVE_OUT_DIR); GET /api/runs/:id/results lists it. */
 export const outDirOf = (cwd: string) => join(cwd, "out");
 
+/**
+ * The transcript claude really writes for a session whose reported path may not exist. After `claude --resume` in
+ * another folder than the one the session began in, the SessionStart hook names a file under the new folder, but
+ * claude goes on writing to the original one (seen in 2.1.358). A new session's file isn't there yet either: nothing
+ * is found for it, and the reported path stands.
+ */
+const realTranscript = (sessionId: string, cwd: string, reported: string) =>
+  existsSync(reported) ? reported : claudeTranscriptPath(sessionId, cwd) || reported;
+
+/** Sessions recorded with a path that isn't there though their transcript is elsewhere: point them at it. Run at startup. */
+export function repairTranscriptPaths() {
+  const rows = db.query<{ id: number; session_id: string; cwd: string; transcript_path: string }, []>(
+    "SELECT id, session_id, cwd, transcript_path FROM sessions WHERE agent = 'claude' AND transcript_path != ''").all();
+  for (const s of rows) {
+    const path = realTranscript(s.session_id, s.cwd, s.transcript_path);
+    if (path !== s.transcript_path) db.prepare("UPDATE sessions SET transcript_path = ? WHERE id = ?").run(path, s.id);
+  }
+}
+
 /** Record (or refresh) an agent session on a run. Keyed by (run, session id) so a resumed session can belong to several runs. */
 export function recordSession(runId: number, s: { session_id: string; agent?: string; cwd?: string; transcript_path?: string; model?: string; source?: string }) {
+  const agent = s.agent || "claude";
+  const path = agent === "claude" && s.transcript_path ? realTranscript(s.session_id, s.cwd ?? "", s.transcript_path) : s.transcript_path ?? "";
   db.prepare(
     `INSERT INTO sessions (run_id, session_id, agent, cwd, transcript_path, model, source, started_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -163,7 +184,7 @@ export function recordSession(runId: number, s: { session_id: string; agent?: st
        transcript_path = CASE WHEN excluded.transcript_path != '' THEN excluded.transcript_path ELSE sessions.transcript_path END,
        model = CASE WHEN excluded.model != '' THEN excluded.model ELSE sessions.model END,
        source = CASE WHEN excluded.source != '' THEN excluded.source ELSE sessions.source END`,
-  ).run(runId, s.session_id, s.agent || "claude", s.cwd ?? "", s.transcript_path ?? "", s.model ?? "", s.source ?? "", now());
+  ).run(runId, s.session_id, agent, s.cwd ?? "", path, s.model ?? "", s.source ?? "", now());
 }
 
 /**
