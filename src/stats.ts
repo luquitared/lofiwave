@@ -1,13 +1,14 @@
 /**
- * Advanced → Stats: who sent what, and the tokens it cost, per person, session and folder (GET /api/stats?days=).
+ * Advanced → Stats: who sent what, and the tokens it cost, per person, model, session and folder (GET /api/stats?days=).
  *
  * Who sent a prompt: lofiwave notes who is about to send one (noteSender) when someone sends from the chat view,
  * through the API, or presses Enter in the browser terminal. When Claude's UserPromptSubmit hook then reports the
  * prompt, the turn is recorded with that sender. Prompts typed where lofiwave can't see who (an ssh/tmux attach,
  * Claude's remote control) have no sender, and neither do prompts from before this was tracked.
  *
- * Tokens: per API call from the transcripts (src/tokens.ts), tied to a prompt by its id. Every Claude session on the
- * machine counts toward sessions and folders; only prompts lofiwave saw being sent count toward a person.
+ * Tokens: per API call from the transcripts (src/tokens.ts), tied to a prompt by its id. Every Claude and pi session on
+ * the machine counts toward models, sessions and folders; only prompts lofiwave saw being sent count toward a person
+ * (Claude's: pi has no hook that reports one, so its prompts have no known sender).
  */
 import { basename } from "node:path";
 import { db, now } from "./db";
@@ -64,11 +65,13 @@ function add(t: Tokens, u: { input: number; output: number; cache_read: number; 
 export type PersonRow = { person: string; messages: number; sessions: number; tokens: Tokens; via: Record<string, number>; last_at: number | null };
 export type SessionStat = { session_id: string; title: string; cwd: string; run_id: number | null; messages: number; people: string[]; tokens: Tokens; last_at: number };
 export type FolderStat = { cwd: string; name: string; sessions: number; messages: number; people: string[]; tokens: Tokens; last_at: number };
+/** cost_usd: what the agent said its calls cost, null when it doesn't say (Claude) or has no price for the model. */
+export type ModelStat = { agent: string; model: string; calls: number; sessions: number; tokens: Tokens; cost_usd: number | null; last_at: number };
 export type Stats = {
   days: number; since: number; at: number;
   totals: { messages: number; tracked_messages: number; tokens: Tokens; sessions: number; people: number };
   /** By messages sent; person '' = prompts lofiwave didn't see anyone send. */
-  people: PersonRow[]; sessions: SessionStat[]; folders: FolderStat[];
+  people: PersonRow[]; models: ModelStat[]; sessions: SessionStat[]; folders: FolderStat[];
 };
 
 type Call = { session_id: string; prompt_id: string; cwd: string; at: number; input: number; output: number; cache_read: number; cache_write: number };
@@ -113,7 +116,7 @@ export function stats(days = 7, t = now(), limit = 25): Stats {
     s.last_at = Math.max(s.last_at, at); f.last_at = Math.max(f.last_at, at);
   };
 
-  // Prompts that made API calls in the window: every Claude session here.
+  // Prompts that made API calls in the window: every Claude and pi session here.
   for (const c of calls) {
     const turn = c.prompt_id ? turnOf.get(c.prompt_id) : undefined;
     const who = turn ? personOf(turn.sent_by, makers) : "";
@@ -150,7 +153,16 @@ export function stats(days = 7, t = now(), limit = 25): Stats {
     .map(({ _p, _m, ...s }) => ({ ...s, title: titles.get(s.session_id)?.title ?? "", messages: _m.size, people: [..._p] }));
   const foldersOut = [...folders.values()].sort((a, b) => b.tokens.total - a.tokens.total || b._m.size - a._m.size).slice(0, limit)
     .map(({ _p, _s, _m, ...f }) => ({ ...f, sessions: _s.size, messages: _m.size, people: [..._p] }));
-  return { days, since, at: t, totals, people: peopleOut, sessions: sessionsOut, folders: foldersOut };
+  const models = db.query<Omit<ModelStat, "tokens"> & Omit<Tokens, "total">, [number]>(
+    `SELECT agent, model, COUNT(*) AS calls, COUNT(DISTINCT session_id) AS sessions, SUM(cost_usd) AS cost_usd, MAX(at) AS last_at,
+       SUM(input) AS input, SUM(output) AS output, SUM(cache_read) AS cache_read, SUM(cache_write) AS cache_write
+     FROM token_calls WHERE at >= ? GROUP BY agent, model`).all(since)
+    .map(({ input, output, cache_read, cache_write, ...m }): ModelStat => {
+      const tokens = zero();
+      add(tokens, { input, output, cache_read, cache_write });
+      return { ...m, tokens };
+    }).sort((a, b) => b.tokens.total - a.tokens.total);
+  return { days, since, at: t, totals, people: peopleOut, models, sessions: sessionsOut, folders: foldersOut };
 }
 
 export type SentMessage = { at: number; person: string; via: string; text: string; run_id: number; session_id: string; cwd: string; tokens: Tokens };
