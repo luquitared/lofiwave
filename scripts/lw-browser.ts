@@ -17,6 +17,9 @@ export const BROWSER_HELP = `Cloud browsers (optional; a Chrome at Kernel, for w
   lw browser js <id> "<playwright code>"     \`page\` and \`context\` are there; return a value
   lw browser shot <id> --to <file.png>
   lw browser view <id> [--control] [--ttl <seconds>]   a link to watch it, or with --control to use it (a credential)
+  lw browser agent-browser <id> <command…>   (or: ab) run agent-browser on that browser: snapshot -i, click @e1, network
+                                   requests, console… Its refs (@e1) are its own, and its close only disconnects. Needs
+                                   agent-browser installed; \`agent-browser skills get core\` explains its commands
   lw browser login <site or sign-in page> [--profile <name>]
                                    a link to a live browser where a person signs in (30 minutes; run it again for a new
                                    link). Once they say they're done, open with --profile <site>
@@ -27,8 +30,32 @@ export const BROWSER_HELP = `Cloud browsers (optional; a Chrome at Kernel, for w
 
 const show = (r: any) => console.log(`${r.title ? `${r.title}\n` : ""}${r.url}\n\n${r.page}`);
 
+/** Options that would point agent-browser at some other browser, or at someone else's session. */
+const ELSEWHERE = /^(--session|--namespace|--cdp|--provider|-p|--auto-connect)(=|$)/;
+/** Settings of the person's own agent-browser that would do the same, or keep the cloud browser's cookies on this machine. */
+const NOT_OURS = ["PROVIDER", "AUTO_CONNECT", "NAMESPACE", "PROFILE", "STATE", "RESTORE", "SESSION_NAME"];
+
+/**
+ * agent-browser on a browser opened here. The address goes in its environment on every call (not in its arguments, which
+ * `ps` shows), so it reconnects by itself. While connected Kernel counts the browser as in use and bills it, so its
+ * background process lets go after 5 quiet minutes.
+ */
+async function agentBrowser(id: string | undefined, args: string[]) {
+  if (!id || !args.length) die("lw browser agent-browser <id> <command…>, like: snapshot -i");
+  const bad = args.find((a) => ELSEWHERE.test(a)) ?? (args[0] === "connect" ? "connect" : null);
+  if (bad) die(`${bad} doesn't go here: lw browser already connects agent-browser to ${id}`);
+  // It would say it worked, but the browser is on another machine and the page gets a file it can't read.
+  if (args[0] === "upload") die(`agent-browser can't send this machine's files to a cloud browser: lw browser read ${id}, then lw browser upload ${id} <ref> <file>`);
+  const bin = Bun.which("agent-browser") ?? die("agent-browser isn't installed: npm install -g agent-browser (it needs no Chrome of its own for this)");
+  const { url } = await call("POST", `/browsers/${encodeURIComponent(id)}/cdp`);
+  const env: Record<string, string | undefined> = { AGENT_BROWSER_IDLE_TIMEOUT_MS: "300000", ...process.env, AGENT_BROWSER_SESSION: `lw-${id}`, AGENT_BROWSER_CDP: url };
+  for (const k of NOT_OURS) delete env[`AGENT_BROWSER_${k}`];
+  process.exitCode = await Bun.spawn([bin, ...args], { env, stdio: ["inherit", "inherit", "inherit"] }).exited;
+}
+
 export async function browserCommand(argv: string[]) {
   const [sub = "status", ...rest] = argv;
+  if (sub === "agent-browser" || sub === "ab") return agentBrowser(rest[0], rest.slice(1));   // its flags are its own
   const { pos, flags } = parse(rest, ["json", "no-submit", "control"]);
   const need = (i: number, what: string) => pos[i] ?? die(`lw browser ${sub}: ${what}? (lw browser help)`);
   const act = async (b: object) => { const r = await call("POST", `/browsers/${encodeURIComponent(need(0, "which browser"))}/act`, b); if (flags.json) console.log(JSON.stringify(r)); else show(r); };

@@ -554,6 +554,7 @@ Agents can drive a Chrome that runs at [Kernel](https://www.kernel.sh) instead o
 ```
 lw browser open https://example.com         # prints the page with a ref for every control
 lw browser click <id> e12                   # and fill, select, press, upload, back, goto, read, shot, js
+lw browser agent-browser <id> snapshot -i   # any agent-browser command, on the same browser
 lw browser login example.com                # a link to a live browser where a person signs in
 lw browser open https://example.com --profile example.com    # signed in
 lw browser view <id>                        # a link to watch it live (--control: and take over)
@@ -561,6 +562,8 @@ lw browser close <id>
 ```
 
 `--no-submit` (or `LW_BROWSER_NO_SUBMIT=1` in a run's environment) opens a browser that refuses to click anything whose real label submits, pays or agrees, and refuses Enter and scripts. It is a safety net for unattended runs, not a sandbox: labels in other languages, or a site that saves as you type, get past it. A sign-in is a Kernel browser profile: its cookies are stored there until you forget it (*Settings*, or `lw browser logins --forget <profile>`), and agents can't read or drive the browser while someone is signing in. The routes are under `/api/browsers`; `GET /api` lists them.
+
+**[agent-browser](https://agent-browser.dev)**, if it is installed (`npm install -g agent-browser`), works on these browsers too: `lw browser agent-browser <id> <command>` (or `lw browser ab`) connects it and runs the command, for what `lw browser` lacks, such as network requests, console logs and tabs. Both see the same page, but refs from one don't work in the other. Its `close` only disconnects; `lw browser close <id>` ends the browser. While it is connected the browser counts as in use, so it disconnects after 5 quiet minutes (`AGENT_BROWSER_IDLE_TIMEOUT_MS` changes that), and its old refs go with it. The run gets the address of that one browser, never the Kernel key. It is refused on a `--no-submit` browser, where it would get around the check, and while someone is signing in. Files don't cross between the cloud browser and this machine: its `download` fails, and its `upload` is refused (use `lw browser upload`).
 
 ### Conversation search (ccx)
 

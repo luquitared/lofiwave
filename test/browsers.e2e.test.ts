@@ -1,7 +1,7 @@
 // Cloud browsers against a stand-in for Kernel: off by default, on only with a key Kernel accepts, the key never in an
 // answer, other people's browsers out of reach, and a no-submit browser that can't be talked out of it.
 import { test, expect, beforeAll, afterAll } from "bun:test";
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -23,7 +23,7 @@ beforeAll(async () => {
     const p = new URL(req.url).pathname, m = req.method;
     if (req.headers.get("authorization") !== `Bearer ${KEY}`) return Response.json({ message: "bad key" }, { status: 401 });
     if (p === "/browsers" && m === "GET") return Response.json([...browsers.values()]);
-    if (p === "/browsers" && m === "POST") { const b = { ...(await req.json() as any), session_id: `sess-${++made}`, created_at: "now" }; browsers.set(b.session_id, b); return Response.json(b); }
+    if (p === "/browsers" && m === "POST") { const b = { ...(await req.json() as any), session_id: `sess-${++made}`, cdp_ws_url: `wss://cdp.test/sess-${made}`, created_at: "now" }; browsers.set(b.session_id, b); return Response.json(b); }
     if (p === "/profiles" && m === "GET") return Response.json(profiles);
     if (p === "/profiles") { profiles.push(await req.json()); return Response.json({}, { status: 201 }); }
     if (p.endsWith("/live_view")) return Response.json({ url: `https://live.test/${p.split("/")[2]}`, expires_at: "soon", scope: "control" });
@@ -84,6 +84,26 @@ test("signing in: one browser per profile, closed to agents, saved when the prof
   for (const [path, b] of [["act", { do: "read" }], ["view", {}], ["screenshot", {}]] as const) expect((await call("POST", `/browsers/${a.data.id}/${path}`, b)).status).toBe(403);
   await call("POST", "/browsers", { url: "x.test", profile: "x.test" });
   expect(deleted).toContain(a.data.id);
+});
+
+test("agent-browser: connected to that browser and no other, through its environment", async () => {
+  const { data } = await call("POST", "/browsers", { url: "x.test" });
+  const bin = join(tmp, "bin"); mkdirSync(bin);
+  writeFileSync(join(bin, "agent-browser"), `#!/bin/sh\necho "$AGENT_BROWSER_CDP|$AGENT_BROWSER_SESSION|$AGENT_BROWSER_PROVIDER|$*"\nexit 3\n`, { mode: 0o755 });
+  const lw = async (...args: string[]) => {
+    const p = Bun.spawn(["bun", join(ROOT, "scripts", "lw.ts"), "browser", ...args], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, AGENT_CONSOLE_URL: base, AGENT_CONSOLE_TOKEN: TOKEN, AGENT_BROWSER_PROVIDER: "kernel" } as any, stdout: "pipe", stderr: "pipe" });
+    const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+    return { out: out.trim(), err, code };
+  };
+  const [ok, other, session, upload] = await Promise.all([lw("ab", data.id, "snapshot", "-i", "--json"), lw("agent-browser", "someone-elses", "snapshot"), lw("ab", data.id, "--session", "x", "snapshot"), lw("ab", data.id, "upload", "@e1", "f.txt")]);
+  expect(ok).toMatchObject({ out: `wss://cdp.test/${data.id}|lw-${data.id}||snapshot -i --json`, code: 3 });
+  expect(other.code).not.toBe(0); expect(other.out).toBe(""); expect(other.err).toContain("wasn't opened by lofiwave");
+  expect(session.code).not.toBe(0); expect(session.out).toBe("");
+  expect(upload.code).not.toBe(0); expect(upload.err).toContain("lw browser upload");
+  const strict = await call("POST", "/browsers", { url: "x.test", no_submit: true });
+  expect((await call("POST", `/browsers/${strict.data.id}/cdp`)).status).toBe(403);
+  const login = await call("POST", "/browsers/logins", { url: "y.test" });
+  expect((await call("POST", `/browsers/${login.data.id}/cdp`)).status).toBe(403);
 });
 
 test("off again; the key stays in Keys", async () => {
