@@ -7,6 +7,7 @@
  */
 import { existsSync } from "node:fs";
 import { envTerminal, noTerminal, terminalMode } from "./settings";
+import { tmuxFor } from "./tmux";
 
 /** `tab`: it opened as a tab in an existing window (false: a window of its own). */
 export type TerminalResult = { opened: boolean; app: string; tab?: boolean; error?: string };
@@ -240,8 +241,8 @@ export async function openTerminalForTmux(target: string, opts: { terminal?: str
   // ignore-size: the window doesn't size the session while a browser viewer is attached. Without it, every focus
   // change on the desktop (switching apps, another run's window opening) claimed the size under `window-size latest`,
   // and the TUI flashed as it repainted at the other size. Alone, it sizes the session as usual.
-  const argvCmd = [tmuxBin, "attach-session", "-f", "ignore-size", "-t", target];
-  const shellCmd = `${shellQuote(tmuxBin)} attach-session -f ignore-size -t ${shellQuote(target)}`;
+  const argvCmd = [...tmuxFor(target, tmuxBin), "attach-session", "-f", "ignore-size", "-t", target];
+  const shellCmd = argvCmd.map(shellQuote).join(" ");
   try {
     if (process.platform === "darwin") return await openMac(shellCmd, want, mode === "tab");
     if (process.platform === "linux") return await openLinux(argvCmd, shellCmd, want, mode === "tab");

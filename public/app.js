@@ -1464,7 +1464,7 @@ const refreshRunDetail = guard(async (full = false) => {
         r.out_dir ? h("dt", {}, "results") : "", r.out_dir ? h("dd", { class: "mono" }, r.out_dir, h("span", { class: "muted" }, "  (GET /api/runs/", String(r.id), "/results)")) : "",
         h("dt", {}, "pid"), h("dd", {}, r.pid ?? "–", r.meta?.orphan ? " (started by a previous console instance)" : ""),
         r.meta?.remote_url ? h("dt", {}, "remote") : "", r.meta?.remote_url ? h("dd", {}, h("a", { href: r.meta.remote_url, target: "_blank" }, r.meta.remote_url), h("span", { class: "muted" }, "  (same session in the Claude app)")) : "",
-        r.meta?.tmux ? h("dt", {}, "terminal") : "", r.meta?.tmux ? h("dd", {}, h("code", {}, `tmux attach -t ${r.meta.tmux}`), " ", h("button", { class: "small", title: "copy the command, to attach from a terminal on this machine", onclick: () => copy(`tmux attach -t ${r.meta.tmux}`, "tmux command") }, "Copy"), r.status === "running" ? h("span", { class: "muted" }, "  (live screen below)") : h("span", { class: "muted" }, "  (ended; screen saved in the log)")) : "",
+        r.meta?.tmux ? h("dt", {}, "terminal") : "", r.meta?.tmux ? h("dd", {}, h("code", {}, attachCmd(r.meta)), " ", h("button", { class: "small", title: "copy the command, to attach from a terminal on this machine", onclick: () => copy(attachCmd(r.meta), "tmux command") }, "Copy"), r.status === "running" ? h("span", { class: "muted" }, "  (live screen below)") : h("span", { class: "muted" }, "  (ended; screen saved in the log)")) : "",
         r.meta?.tmux && (r.meta.terminal || r.meta.terminal_error) ? h("dt", {}, "window") : "",
         r.meta?.tmux && (r.meta.terminal || r.meta.terminal_error)
           ? h("dd", {}, r.meta.terminal ? `opened in ${r.meta.terminal} on this machine` : h("span", { class: "muted" }, `no window opened — ${r.meta.terminal_error}`))
@@ -1494,6 +1494,8 @@ const refreshRunDetail = guard(async (full = false) => {
   if (r.meta?.interactive && r.status === "running") await pollScreen(); else await pollLog();
 });
 
+/** The command that attaches to a run's tmux session (older runs have no socket of their own). */
+const attachCmd = (m) => `tmux ${m.tmux_socket ? `-L ${m.tmux_socket} ` : ""}attach -t ${m.tmux}`;
 /** How many terminal columns fit in the screen box, so the server can resize the tmux window to the viewer. */
 function screenCols(pre) {
   const probe = h("span", { style: "position:absolute;visibility:hidden;white-space:pre;font:inherit" }, "MMMMMMMMMM");

@@ -11,6 +11,7 @@ import { config, logDir } from "./config";
 import { presetInstructions, remoteControlDefault } from "./presets";
 import { killTree, pidAlive } from "./procs";
 import { discoverCodexSession, codexRolloutPath, codexIndexReadable, findCodexThread, codexThreadTouched, claudeRegistry, claudeWebUrl, claudeTranscriptPath, claudeTranscriptHome, trustClaudeFolder } from "./agents";
+import { TMUX_SOCKET, attachCommand, tmuxFor } from "./tmux";
 import { openTerminalForTmux, macTabOf, typeIntoMacTab } from "./terminal";
 import { actor } from "./auth";
 import { ttyViewers } from "./tty";
@@ -213,13 +214,14 @@ export const tmuxSessionName = (runId: number) => `ac-${runId}`;
  */
 export const tmuxTarget = (session: string) => `=${session}:`;
 
+/** Run a tmux command on the server its -t session is in. */
 export async function tmux(...args: string[]): Promise<{ code: number; out: string; err: string }> {
-  return tmuxWith(args);
+  return tmuxWith(args[args.indexOf("-t") + 1] ?? "", args);
 }
-/** `input` goes to tmux's stdin (load-buffer -). Code -1: tmux could not be started at all (e.g. out of memory). */
-async function tmuxWith(args: string[], input?: string, env?: Record<string, string>): Promise<{ code: number; out: string; err: string }> {
+/** The same for a command that doesn't name its session with -t. `input` goes to tmux's stdin (load-buffer -). Code -1: tmux could not be started at all (e.g. out of memory). */
+export async function tmuxWith(session: string, args: string[], input?: string, env?: Record<string, string>): Promise<{ code: number; out: string; err: string }> {
   try {
-    const p = Bun.spawn(["tmux", ...args], { stdin: input === undefined ? "ignore" : new TextEncoder().encode(input), stdout: "pipe", stderr: "pipe", ...(env ? { env: { ...process.env, ...env } } : {}) });
+    const p = Bun.spawn([...tmuxFor(session), ...args], { stdin: input === undefined ? "ignore" : new TextEncoder().encode(input), stdout: "pipe", stderr: "pipe", ...(env ? { env: { ...process.env, ...env } } : {}) });
     const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
     return { code, out: out.replace(/\n$/, ""), err: err.trim() };
   } catch (e: any) {
@@ -423,7 +425,7 @@ export async function startRun(opts: StartOptions): Promise<RunRow> {
   starting.add(id);
   try { runHooks.started?.(id, meta); } catch (e) { console.error("[runs] started hook", e); }
   const logPath = join(logDir, `run-${id}.log`);
-  if (interactive) { meta.interactive = true; if (!e2b) meta.tmux = tmuxSessionName(id); }
+  if (interactive) { meta.interactive = true; if (!e2b) { meta.tmux = tmuxSessionName(id); meta.tmux_socket = TMUX_SOCKET; } }
   if (e2b) meta.e2b = { tag: `lofiwave-${id}` };
   db.prepare("UPDATE runs SET log_path = ?, meta = ? WHERE id = ?").run(logPath, JSON.stringify(meta), id);
   // A new pi session is this run's from the start: it gets a transcript, and a Resume button once the run ends.
@@ -432,7 +434,7 @@ export async function startRun(opts: StartOptions): Promise<RunRow> {
   const sink = Bun.file(logPath).writer();
   const header = `# lofiwave run ${id} | ${new Date(t).toISOString()} | ${target ? `target=${target.name} (${target.kind}) | ` : ""}cwd=${cwd}\n# $ ${[command, ...args].map(shellQuote).join(" ")}\n` +
     (interactive && e2b ? `# interactive: a PTY in the run's E2B sandbox (open it from Sessions); the screen is captured here when it ends\n` : "") +
-    (interactive && !e2b ? `# interactive: tmux session "${meta.tmux}" (attach with: tmux attach -t ${meta.tmux}); the screen is captured here when it ends\n` : "") + "\n";
+    (interactive && !e2b ? `# interactive: tmux session "${meta.tmux}" (attach with: ${attachCommand(meta.tmux)}); the screen is captured here when it ends\n` : "") + "\n";
   sink.write(header);
   sink.flush();
 
@@ -499,11 +501,12 @@ export async function startRun(opts: StartOptions): Promise<RunRow> {
     const envFlags = Object.entries({ ...gitEnv, ...launchEnv, PATH: childEnv.PATH ?? "", AGENT_CONSOLE_RUN_ID: childEnv.AGENT_CONSOLE_RUN_ID, AGENT_CONSOLE_URL: childEnv.AGENT_CONSOLE_URL, AGENT_CONSOLE_TOKEN: childEnv.AGENT_CONSOLE_TOKEN })
       .filter(([k]) => !secretKeys.includes(k)).flatMap(([k, v]) => ["-e", `${k}=${v}`]);
     // A tmux pane inherits the tmux server's environment (started by lofiwave, so it has the stripped vars too): unset them in the pane.
-    const runCmd = stripEnv.length ? ["env", ...stripEnv.flatMap((k) => ["-u", k]), command, ...args] : [command, ...args];
+    // $TMUX too, so the agent's own tmux commands don't reach the server its session is in (src/tmux.ts).
+    const runCmd = ["env", ...[...stripEnv, "TMUX", "TMUX_PANE"].flatMap((k) => ["-u", k]), command, ...args];
     const paneCmd = secretFile ? ["sh", "-c", '. "$0"; rm -f "$0"; exec "$@"', secretFile, ...runCmd] : runCmd;
     // tmux gives a new pane the PATH of the client that created it, whatever `-e PATH=` says: the run's PATH (which
     // has the `lw` command on it) has to be this tmux client's own.
-    const created = await tmuxWith(["new-session", "-d", "-s", sess, "-c", cwd, "-x", "180", "-y", "48", ...envFlags, "--", ...paneCmd], undefined, { PATH: launchEnv.PATH ?? process.env.PATH ?? "" });
+    const created = await tmuxWith(sess, ["new-session", "-d", "-s", sess, "-c", cwd, "-x", "180", "-y", "48", ...envFlags, "--", ...paneCmd], undefined, { PATH: launchEnv.PATH ?? process.env.PATH ?? "" });
     if (created.code !== 0) { if (secretFile) rmSync(secretFile, { force: true }); await fail(`failed to start tmux session: ${created.err || created.out}`); }
     await tmux("set-option", "-t", tmuxTarget(sess), "remain-on-exit", "on");
     const pane = await tmux("display-message", "-p", "-t", tmuxTarget(sess), "#{pane_pid}");
@@ -521,7 +524,7 @@ export async function startRun(opts: StartOptions): Promise<RunRow> {
       sink.write(`# window: attached in ${term.tab ? "a new tab of " : ""}${term.app}\n`);
     } else if (term.error) {
       meta.terminal_error = term.error;
-      sink.write(`# window: no terminal window opened (${term.error}); attach with: tmux attach -t ${sess}\n`);
+      sink.write(`# window: no terminal window opened (${term.error}); attach with: ${attachCommand(sess)}\n`);
     }
     if (term.opened || term.error) { sink.flush(); db.prepare("UPDATE runs SET meta = ? WHERE id = ?").run(JSON.stringify(meta), id); }
     // Started with a prompt: it is about to work on it, whatever the registry says in the first second.
@@ -823,7 +826,7 @@ async function acceptTrustPrompt(sess: string, screen: string): Promise<boolean>
 async function putText(sess: string, text: string, runId: number) {
   if (text.length < 100 && !/[\r\n]/.test(text)) return tmux("send-keys", "-t", tmuxTarget(sess), "-l", "--", text);
   const buf = `lofiwave-${runId}`;
-  const loaded = await tmuxWith(["load-buffer", "-b", buf, "-"], text);
+  const loaded = await tmuxWith(sess, ["load-buffer", "-b", buf, "-"], text);
   if (loaded.code !== 0) return loaded;
   return tmux("paste-buffer", "-p", "-r", "-d", "-b", buf, "-t", tmuxTarget(sess));
 }

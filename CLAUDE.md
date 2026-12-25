@@ -22,6 +22,8 @@ it works and documents the API; `issues.md` is open work; `ideas-fridge.md` is p
 - Never `git commit -a`: other sessions leave unfinished work in the tree. Stage the files you changed.
 - `AGENT_CONSOLE_*` env vars, the `agent-console` service names and `data/agent-console.sqlite` keep the
   old name on purpose, so existing installs keep working. Don't rename them.
+- Trying something with tmux? Use a server of your own on every call, `env -u TMUX tmux -L <name> …`, and never a
+  bare `tmux kill-server`: inside a session `$TMUX` beats `TMUX_TMPDIR`, and that once ended every session here.
 - New issues go in `issues.md`. When something in `ideas-fridge.md` becomes next, move it there.
 
 @ops/CLAUDE.md

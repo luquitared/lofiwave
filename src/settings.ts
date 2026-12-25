@@ -15,7 +15,7 @@ export function setSetting(key: string, value: string | null) {
 
 /**
  * What an interactive run does on this machine's desktop besides its tmux session:
- * - "managed": nothing; it lives in lofiwave (the browser terminal, Chat, `tmux attach -t ac-<run>`). The default.
+ * - "managed": nothing; it lives in lofiwave (the browser terminal, Chat, `tmux -L lofiwave attach -t ac-<run>`). The default.
  * - "window": a new terminal window attached to the session.
  * - "tab": a new tab in the terminal's frontmost window (a new window when there is none, or the terminal can't do tabs).
  */
