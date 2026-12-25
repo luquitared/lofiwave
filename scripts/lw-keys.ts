@@ -42,20 +42,26 @@ export const KEYS_HELP = `Keys (API keys and secrets on this machine, encrypted 
 
 export function die(msg: string, code = 1): never { console.error(`lw: ${msg}`); process.exit(code); }
 
-export async function call(method: string, path: string, body?: unknown): Promise<any> {
+/** The response itself (an image, say); an error status ends the command with the server's message. */
+export async function callRaw(method: string, path: string, body?: unknown): Promise<Response> {
   let res: Response;
   try {
     res = await fetch(`${URL_}/api${path}`, {
-      method, signal: AbortSignal.timeout(60_000),
+      method, signal: AbortSignal.timeout(100_000),
       headers: { authorization: `Bearer ${token()}`, "content-type": "application/json", ...(RUN ? { "x-lofiwave-run": RUN } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch (e: any) { die(`can't reach lofiwave at ${URL_}: ${e?.message ?? e}`); }
+  if (res.ok) return res;
   const text = await res.text();
   let data: any = text;
   try { data = JSON.parse(text); } catch { /* plain text */ }
-  if (!res.ok) die(typeof data === "object" && data?.error ? data.error : `${res.status} ${text.slice(0, 300)}`);
-  return data;
+  die(typeof data === "object" && data?.error ? data.error : `${res.status} ${text.slice(0, 300)}`);
+}
+
+export async function call(method: string, path: string, body?: unknown): Promise<any> {
+  const text = await (await callRaw(method, path, body)).text();
+  try { return JSON.parse(text); } catch { return text; }
 }
 
 /** Positionals and --flags; `multi` flags may repeat, `bools` take no value. Everything after `--` is kept apart. */
