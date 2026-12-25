@@ -61,7 +61,7 @@ afterAll(async () => {
   if (!tmux) return;
   server?.kill();
   await server?.exited;
-  Bun.spawnSync(["tmux", "kill-server"], { env });
+  Bun.spawnSync(["tmux", "-L", "lofiwave", "kill-server"], { env });
   rmSync(tmp, { recursive: true, force: true });
 });
 

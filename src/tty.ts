@@ -15,6 +15,7 @@
 import type { ServerWebSocket, Subprocess } from "bun";
 import { db, type RunRow } from "./db";
 import { ApiError, tmuxTarget } from "./runner";
+import { tmuxFor } from "./tmux";
 import { e2bTerms } from "./e2b";
 import { noteSender } from "./stats";
 
@@ -74,19 +75,20 @@ export const ttySocket = {
   async open(ws: ServerWebSocket<TtyData>) {
     const d = ws.data;
     if (d.e2b) return openE2B(ws);
+    const tmux = tmuxFor(d.session);
     // /screen (run details, API clients) resizes the window by hand, which pins it to "manual"; give sizing back to tmux.
-    await Bun.spawn(["tmux", "set-option", "-t", tmuxTarget(d.session), "window-size", "latest"], { stdout: "ignore", stderr: "ignore" }).exited;
-    await Bun.spawn(["tmux", "set-option", "-t", tmuxTarget(d.session), "mouse", "on"], { stdout: "ignore", stderr: "ignore" }).exited;
+    await Bun.spawn([...tmux, "set-option", "-t", tmuxTarget(d.session), "window-size", "latest"], { stdout: "ignore", stderr: "ignore" }).exited;
+    await Bun.spawn([...tmux, "set-option", "-t", tmuxTarget(d.session), "mouse", "on"], { stdout: "ignore", stderr: "ignore" }).exited;
     // Ask clients for focus in/out reports: focusing a viewer then counts as its activity.
-    await Bun.spawn(["tmux", "set-option", "-s", "focus-events", "on"], { stdout: "ignore", stderr: "ignore" }).exited;
+    await Bun.spawn([...tmux, "set-option", "-s", "focus-events", "on"], { stdout: "ignore", stderr: "ignore" }).exited;
     // Viewers bigger than the window (someone else typed last, so the window is their size) see tmux's filler there:
     // blank, rather than the default dot pattern.
-    await Bun.spawn(["tmux", "set-option", "-w", "-t", tmuxTarget(d.session), "fill-character", " "], { stdout: "ignore", stderr: "ignore" }).exited;
+    await Bun.spawn([...tmux, "set-option", "-w", "-t", tmuxTarget(d.session), "fill-character", " "], { stdout: "ignore", stderr: "ignore" }).exited;
     if (ws.readyState !== 1) return;
     addViewer(d.session, 1);
     // -u: the browser terminal is always UTF-8. Without it tmux guesses from LANG/LC_*, which a launchd or systemd
     // service usually lacks, and then draws every non-ASCII character (⏺ • › ’, box drawing) as "_".
-    d.proc = Bun.spawn(["tmux", "-u", "attach-session", "-t", tmuxTarget(d.session)], {
+    d.proc = Bun.spawn([...tmux, "-u", "attach-session", "-t", tmuxTarget(d.session)], {
       env: { ...process.env, TERM: "xterm-256color", COLORTERM: "truecolor" },
       terminal: {
         cols: d.cols, rows: d.rows,

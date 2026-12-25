@@ -16,7 +16,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { config } from "../config";
-import { getRun, tmux, tmuxTarget, ApiError } from "../runner";
+import { getRun, tmux, tmuxWith, tmuxTarget, ApiError } from "../runner";
 import { claudeRegistry } from "../agents";
 import type { RunRow } from "../db";
 
@@ -74,8 +74,8 @@ async function waitFor(check: () => Promise<boolean>, ms: number): Promise<boole
 
 async function paste(target: string, text: string) {
   const buf = `lofiwave-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-  const p = Bun.spawn(["tmux", "load-buffer", "-b", buf, "-"], { stdin: Buffer.from(text), stdout: "ignore", stderr: "pipe" });
-  if ((await p.exited) !== 0) throw new ApiError(500, `tmux load-buffer failed: ${(await new Response(p.stderr).text()).trim()}`);
+  const loaded = await tmuxWith(target, ["load-buffer", "-b", buf, "-"], text);
+  if (loaded.code !== 0) throw new ApiError(500, `tmux load-buffer failed: ${loaded.err}`);
   const r = await tmux("paste-buffer", "-p", "-d", "-b", buf, "-t", target);
   if (r.code !== 0) throw new ApiError(500, `tmux paste-buffer failed: ${r.err}`);
 }
