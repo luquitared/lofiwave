@@ -43,7 +43,7 @@ export function agentContext(): string {
     "- Waiting on something (a build, CI, a deploy, a job, a file, another run)? Don't end your turn saying you'll report back (nothing wakes you) and don't loop on sleep: `lw watch --until-cmd \"<check>\" --then \"<what to do next>\"` (or `--until-exit <pid>`, `--until-file`, `--until-run <run>`, `--in 20m`; add `--progress \"<cmd>\" --stall 30m` to hear about stalls), then end your turn. lofiwave messages you when it happens, and people see it in the Watching tab.",
     "- Other sessions: `lw ls` lists them. When you are asked to hand work to another agent, `lw start \"<prompt>\" --cwd <dir>` starts one, `lw send <run> \"<text>\" --wait` messages it and prints its reply, `lw wait <run>` waits for its turn to end, `lw log <run>` reads it, `lw stop <run>` ends it.",
   ];
-  if (ccxInstalled()) lines.push("- `ccx` searches the Claude Code conversations on this machine: `ccx search \"<words>\"`, then `ccx show <session> --line <n>`. Use it to find how something was done or decided before.");
+  if (ccxInstalled()) lines.push("- `ccx` searches the Claude Code and pi conversations on this machine: `ccx search \"<words>\"`, then `ccx show <session> --line <n>`. Use it to find how something was done or decided before.");
   return lines.join("\n");
 }
 
