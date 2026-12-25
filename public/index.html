@@ -37,20 +37,31 @@ document.getElementById("boot-title").textContent = "Connecting to " + location.
 <a class="skip-link" href="#main">Skip to content</a>
 <header class="topbar">
   <button id="drawer-btn" class="drawer-btn" aria-label="Sessions" aria-controls="session-rail" aria-expanded="false"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M3 5h12M3 9h12M3 13h8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"></path></svg></button>
-  <a class="brand" href="#console" aria-label="lofiwave home"><img class="brand-mark" src="/logo.png" alt="" width="30" height="30"><span>lofiwave</span></a>
+  <a class="brand" href="#console" aria-label="lofiwave home"><img class="brand-mark" src="/logo.png" alt="" width="28" height="28"><span>lofiwave</span></a>
   <nav aria-label="Main navigation">
     <button data-tab="console" class="active">Sessions</button>
-    <button data-tab="watching">Watching <span id="watching-count" class="nav-count" hidden></span></button>
     <button data-tab="workflows">Workflows</button>
-    <button data-tab="keys">Keys</button>
-    <button data-tab="connect">Connect</button>
-    <button data-tab="advanced">Advanced</button>
-    <button data-tab="settings">Settings</button>
+    <button data-tab="watching">Watching <span id="watching-count" class="nav-count" hidden></span></button>
+    <div class="menu-wrap nav-more">
+      <button type="button" id="more-btn" class="nav-more-btn" aria-haspopup="menu" aria-expanded="false"><span id="more-btn-label">More</span><span class="caret" aria-hidden="true">▾</span></button>
+      <div id="more-menu" class="menu-pop" role="menu" hidden>
+        <button type="button" role="menuitem" data-tab="keys">Keys</button>
+        <button type="button" role="menuitem" data-tab="connect">Connect</button>
+        <button type="button" role="menuitem" data-tab="settings">Settings</button>
+        <hr class="menu-sep">
+        <button type="button" role="menuitem" data-tab="usage">Plan usage</button>
+        <button type="button" role="menuitem" data-tab="stats">Stats</button>
+        <button type="button" role="menuitem" data-tab="system">System</button>
+        <button type="button" role="menuitem" data-tab="runs">Runs</button>
+        <button type="button" role="menuitem" data-tab="agents">Processes</button>
+        <button type="button" role="menuitem" data-tab="apps">Apps</button>
+        <button type="button" role="menuitem" data-tab="types">Types</button>
+      </div>
+    </div>
   </nav>
   <div class="topbar-right">
     <span id="people" class="people" hidden></span>
-    <span class="connection" id="connection-status">Connecting…</span>
-    <button id="refresh-btn" class="small" aria-label="Refresh current view">↻</button>
+    <span class="connection" id="connection-status" title="Connecting…" aria-label="Connection status"></span>
     <button id="new-session-btn" class="primary" aria-label="New session"><span aria-hidden="true">+</span><span class="label"> New session</span></button>
   </div>
 </header>
@@ -300,11 +311,11 @@ document.getElementById("boot-title").textContent = "Connecting to " + location.
 <dialog id="start-dialog" aria-labelledby="start-title">
   <form id="start-form" class="grid" method="dialog">
     <h3 class="wide" id="start-title">New session</h3>
-    <label>Agent <select name="type"></select></label>
+    <label class="wide" id="prompt-label">What should it work on? <textarea name="prompt" rows="4" placeholder="Optional first message (⌘↵ to start)"></textarea></label>
     <label>Folder <span class="pp"><input name="cwd" placeholder="start typing to search" autocomplete="off" data-pathpicker></span></label>
+    <label>Agent <select name="type"></select></label>
     <div class="wide preset-field" id="start-presets-field"><span class="field-label">Presets</span><div class="preset-picks" id="start-presets" role="group" aria-label="Presets"></div><small class="muted" id="start-presets-hint"></small></div>
-    <label class="wide" id="prompt-label">Prompt <textarea name="prompt" rows="4" placeholder="Optional first message"></textarea></label>
-    <details class="wide more"><summary class="muted">Advanced</summary>
+    <details class="wide more"><summary class="muted">More options</summary>
       <div class="grid">
         <label class="wide" id="start-target-label">Runs on <select name="target"></select><small class="muted" id="start-target-hint"></small></label>
         <label class="wide" id="start-config-label">Config <select name="config"></select><small class="muted" id="start-config-hint"></small></label>
@@ -317,7 +328,7 @@ document.getElementById("boot-title").textContent = "Connecting to " + location.
     </details>
     <div id="start-feedback" class="wide form-error" role="alert" hidden></div>
     <div class="wide row">
-      <button type="button" class="primary" id="start-submit">Start</button>
+      <button type="button" class="primary" id="start-submit">Start session</button>
       <button type="button" id="start-cancel" style="margin-left:auto">Cancel</button>
     </div>
   </form>

@@ -189,10 +189,10 @@ class ChatView {
 
   footNote() {
     if (!this.composer) return;
-    $(".chat-foot-note", this.root).textContent = this.readOnly ? "Read-only: this run has ended."
-      : this.status === "waiting" ? (this.requests.length ? "Claude is waiting for your answer above (or in the terminal)." : "Claude is waiting on the terminal; sending is paused.")
-      : this.status === "busy" ? "Messages sent now are queued until Claude finishes the current step."
-      : matchMedia("(pointer: coarse)").matches ? "" : "Enter to send · Shift+Enter for a new line · / for commands";
+    $(".chat-foot-note", this.root).textContent = this.readOnly ? "Session ended"
+      : this.status === "waiting" ? (this.requests.length ? "Waiting for your answer above" : "Waiting in the terminal")
+      : this.status === "busy" ? "Messages sent now are queued"
+      : "";
   }
 
   close() { this.closed = true; this.ro.disconnect(); clearTimeout(this.retry); clearTimeout(this.screenTimer); document.removeEventListener("keydown", this.onKey); this.composer?.close(); try { this.ws?.close(); } catch {} }
@@ -269,9 +269,11 @@ class ChatView {
     this.status = status || ""; this.waitingFor = waitingFor || "";
     const pill = $(".chat-pill", this.root);
     $(".dot", pill).className = `dot ${this.status}`;
-    // "shell": the turn is over but a background command it started still runs. Newer statuses show as they are.
-    $(".chat-pill-text", pill).textContent = { busy: "Working…", idle: "Idle", waiting: "Waiting for you", shell: "Idle · background task running" }[this.status]
-      || (this.status ? this.status[0].toUpperCase() + this.status.slice(1) : this.sessionId ? "Not running" : "");
+    // "shell": the turn is over but a background command it started still runs. Keep idle quiet.
+    const pillText = { busy: "Working…", idle: "", waiting: "Waiting for you", shell: "Background task running" }[this.status]
+      ?? (this.status ? this.status[0].toUpperCase() + this.status.slice(1) : this.sessionId ? "Ended" : "");
+    $(".chat-pill-text", pill).textContent = pillText;
+    pill.hidden = !pillText;
     // Claude is blocked on something no card here can answer (a menu, the trust prompt, a run without our hook):
     // show what the terminal shows, and a way there.
     const waiting = this.status === "waiting" && !this.requests.length;
