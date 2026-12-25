@@ -124,6 +124,18 @@ export const claudeProjectSlug = (cwd: string) => cwd.replace(/[^A-Za-z0-9]/g, "
 /** Where claude keeps a session's transcript when it runs in `cwd` (and so where `claude --resume` there looks for it). */
 export const claudeTranscriptHome = (sessionId: string, cwd: string) => join(CLAUDE_PROJECTS, claudeProjectSlug(cwd), `${sessionId}.jsonl`);
 
+/**
+ * Where a recorded transcript path really leads, with `..` and links followed: null if there is no such file, "" if it is
+ * outside the home directory. The agents' own folders count as inside even when they are links to another disk.
+ */
+export function realTranscriptPath(recorded: string): string | null {
+  const real = (p: string) => { try { return realpathSync(p); } catch { return null; } };
+  const path = real(recorded);
+  if (path === null) return null;
+  const roots = [HOME, CLAUDE_PROJECTS, CODEX_SESSIONS].map(real);
+  return roots.some((r) => r !== null && path.startsWith(r.endsWith("/") ? r : r + "/")) ? path : "";
+}
+
 export function claudeTranscriptPath(sessionId: string, cwd: string): string {
   const direct = join(CLAUDE_PROJECTS, claudeProjectSlug(cwd), `${sessionId}.jsonl`);
   if (existsSync(direct)) return direct;

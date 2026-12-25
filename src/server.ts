@@ -9,7 +9,7 @@ import { parseConfig, configOut, rowToConfig, dockerStatus, ConfigError } from "
 import { listOsProcesses, cwdOf, killTree, type OsProcess } from "./procs";
 import { ApiError, startRun, killRun, restartRun, getRun, getType, readLogFrom, isLive, buildCommand, wrapInDocker, configOf, screenOf, historyOf, sendKeys, sendMessage, activityOf, waitForRun, tmuxPath, recordSession, resumeSession, resumeAgentSession, enableRemoteControl } from "./runner";
 import { transcriptMark, recordMessage, messageStatus, runMessages, waitForReply } from "./messages";
-import { describeSession, sessionForPid, locateSession, transcriptMessages, codexThreadNear, type SessionInfo } from "./agents";
+import { describeSession, sessionForPid, locateSession, transcriptMessages, codexThreadNear, realTranscriptPath, type SessionInfo } from "./agents";
 import { startScheduler, refreshNextRun, runWorkflow, computeNext } from "./scheduler";
 import { validateCron } from "./cron";
 import { renderDocs, apiIndex } from "./docs";
@@ -990,9 +990,10 @@ function transcriptOf(runId: string, sid: string): string {
   const s = sessionsOf(getRun(Number(runId)).id).find((x) => x.session_id === sid);
   if (!s) throw new ApiError(404, `session ${sid} not found on run ${runId}`);
   if (!s.transcript_path) throw new ApiError(404, "no transcript path recorded for this session");
-  if (!s.transcript_path.startsWith(homedir() + "/")) throw new ApiError(403, "transcript path is outside the home directory");
-  if (!existsSync(s.transcript_path)) throw new ApiError(404, `transcript not found on disk: ${s.transcript_path}`);
-  return s.transcript_path;
+  const path = realTranscriptPath(s.transcript_path);
+  if (path === null) throw new ApiError(404, `transcript not found on disk: ${s.transcript_path}`);
+  if (!path) throw new ApiError(403, "transcript path is outside the home directory");
+  return path;
 }
 route("GET", "/api/runs/:id/sessions/:sid/transcript", (_r, p) =>
   new Response(Bun.file(transcriptOf(p.id, p.sid)), { headers: { "content-type": "text/plain; charset=utf-8" } }));
