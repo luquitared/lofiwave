@@ -1,5 +1,5 @@
 /**
- * Conversation search over this machine's Claude transcripts, for ccx (https://github.com/luquitared/ccx) on other
+ * Conversation search over this machine's Claude and pi transcripts, for ccx (https://github.com/luquitared/ccx) on other
  * machines: `ccx search … -m <this machine>`. The console token finds everything; signed-in people and API keys find
  * what CCX_SHARE lets them (see config). lofiwave runs the ccx installed here and adds what only it knows:
  * who each session belongs to. That is the person who started the run in the console; a session nobody started
@@ -171,10 +171,15 @@ export async function ccxSessions(url: URL, owner: boolean) {
   return { machine: hostname(), sessions };
 }
 
-/** Where Claude keeps transcripts: the only files `show` reads by path. */
+/** Where Claude and pi keep transcripts: the only files `show` reads by path. */
 function transcriptRoots(): string[] {
-  const dirs = [...(process.env.CCX_CLAUDE_DIRS?.split(":") ?? []), process.env.CLAUDE_CONFIG_DIR, join(homedir(), ".claude"), join(homedir(), ".config", "claude")];
-  return dirs.filter((d): d is string => Boolean(d)).map((d) => join(d, "projects")).filter((d) => existsSync(d)).map((d) => realpathSync(d));
+  const claude = [...(process.env.CCX_CLAUDE_DIRS?.split(":") ?? []), process.env.CLAUDE_CONFIG_DIR, join(homedir(), ".claude"), join(homedir(), ".config", "claude")]
+    .filter((d): d is string => Boolean(d))
+    .map((d) => join(d, "projects"));
+  const piAgent = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
+  const pi = [...(process.env.CCX_PI_DIRS?.split(":") ?? []), process.env.PI_CODING_AGENT_SESSION_DIR, join(piAgent, "sessions")]
+    .filter((d): d is string => Boolean(d));
+  return [...claude, ...pi].filter((d) => existsSync(d)).map((d) => realpathSync(d));
 }
 
 /** GET /api/ccx/show?target=&line=&around=&context=&head=&tail=&full= — a slice of one conversation. */
@@ -195,9 +200,10 @@ export async function ccxShow(url: URL, owner: boolean) {
     // A subagent's hit names its file. ccx reads any path it is given, so only transcripts get through.
     let real = "";
     try { real = realpathSync(target); } catch { throw new ApiError(404, `no transcript at ${target}`); }
-    if (!real.endsWith(".jsonl") || !transcriptRoots().some((root) => real.startsWith(root + "/"))) throw new ApiError(403, "target must be a session id or a Claude transcript on this machine");
-    // <session>.jsonl, or a subagent's file under a folder named after its session.
-    if (visible && !real.replace(/\.jsonl$/, "").split("/").some((part) => visible.has(part))) throw hidden;
+    if (!real.endsWith(".jsonl") || !transcriptRoots().some((root) => real.startsWith(root + "/"))) throw new ApiError(403, "target must be a session id or a Claude or pi transcript on this machine");
+    // <session>.jsonl, <time>_<session>.jsonl (pi), or a subagent's file under a folder named after its session.
+    const partHasVisible = (part: string) => visible!.has(part) || (part.includes("_") && visible!.has(part.slice(part.lastIndexOf("_") + 1)));
+    if (visible && !real.replace(/\.jsonl$/, "").split("/").some(partHasVisible)) throw hidden;
     target = real;
   }
   const args = ["show", ...options(url, { line: "line", around: "around", context: "context", head: "head", tail: "tail" }), ...(flag(url, "full") ? ["--full"] : [])];

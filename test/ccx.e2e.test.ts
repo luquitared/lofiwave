@@ -25,14 +25,15 @@ const get = async (path: string) => (await call("GET", path, token)).data;
 
 beforeAll(async () => {
   tmp = mkdtempSync("/tmp/lwc-");
-  for (const d of ["home/.claude/projects/-work", "data", "work"]) mkdirSync(join(tmp, d), { recursive: true });
+  for (const d of ["home/.claude/projects/-work", "home/.pi/agent/sessions/--work--", "data", "work"]) mkdirSync(join(tmp, d), { recursive: true });
   writeFileSync(join(tmp, "home/.claude/projects/-work/sub.jsonl"), "{}\n");
+  writeFileSync(join(tmp, `home/.pi/agent/sessions/--work--/2026-12-25T02-06-02-832Z_${TERMINAL}.jsonl`), "{}\n");
   writeFileSync(join(tmp, "home/secret.jsonl"), "{}\n");
   const port = 20000 + Math.floor(Math.random() * 20000);
   base = `http://127.0.0.1:${port}`;
   const env = { ...process.env as Record<string, string>, HOME: join(tmp, "home"), DATA_DIR: join(tmp, "data"), PORT: String(port), HOST: "127.0.0.1",
     AUTH_TOKEN: TOKEN, OPEN_TERMINAL: "none", PASSWORD: "pw", MIN_FREE_MEM_MB: "0", CCX_BIN: join(ROOT, "test", "fake-ccx", "ccx"), FAKE_CCX_SESSIONS: [TERMINAL, DANA, KEYED].join(",") };
-  delete env.CLAUDE_CONFIG_DIR; delete env.CCX_CLAUDE_DIRS;
+  delete env.CLAUDE_CONFIG_DIR; delete env.CCX_CLAUDE_DIRS; delete env.PI_CODING_AGENT_DIR; delete env.PI_CODING_AGENT_SESSION_DIR; delete env.CCX_PI_DIRS;
   serverEnv = env;
   server = Bun.spawn(["bun", "run", join(ROOT, "src", "server.ts")], { cwd: ROOT, env, stdout: "ignore", stderr: "inherit" });
   for (let i = 0; i < 80; i++) { if ((await call("GET", "/health", token).catch(() => null))?.status === 200) break; await Bun.sleep(250); }
@@ -87,9 +88,12 @@ test("show reads a session or a transcript file, nothing else, and returns all o
   expect(s.args).toEqual(["show", "--line=12", "--context=3", "--full", "--json", "--", DANA.slice(0, 8)]);
   expect(s.blocks[0].text.length).toBe(200_000);
   const sub = join(tmp, "home/.claude/projects/-work/sub.jsonl");
+  const piFile = join(tmp, `home/.pi/agent/sessions/--work--/2026-12-25T02-06-02-832Z_${TERMINAL}.jsonl`);
   expect((await call("GET", `/ccx/show?target=${encodeURIComponent(sub)}`, token)).status).toBe(200);
+  expect((await call("GET", `/ccx/show?target=${encodeURIComponent(piFile)}`, token)).status).toBe(200);
   expect((await call("GET", `/ccx/show?target=${encodeURIComponent(join(tmp, "home/secret.jsonl"))}`, token)).status).toBe(403);
   expect((await call("GET", `/ccx/show?target=${encodeURIComponent(join(tmp, "home/.claude/projects/-work/../../../secret.jsonl"))}`, token)).status).toBe(403);
+  expect((await call("GET", `/ccx/show?target=${encodeURIComponent(join(tmp, "home/.pi/agent/sessions/--work--/../../../../secret.jsonl"))}`, token)).status).toBe(403);
   expect((await call("GET", `/ccx/show?target=${encodeURIComponent("/etc/passwd")}`, token)).status).toBe(403);
 });
 
@@ -120,11 +124,12 @@ test("the team finds everything on a shared console, and only what was picked on
   const find = async (who: Record<string, string>) => (await call("GET", "/ccx/search?q=x&limit=4", who)).data.results.map((h: any) => h.session);
   const showOf = async (target: string) => (await call("GET", `/ccx/show?target=${encodeURIComponent(target)}`, key)).status;
 
+  const piFile = join(tmp, `home/.pi/agent/sessions/--work--/2026-12-25T02-06-02-832Z_${TERMINAL}.jsonl`);
   // Nothing is shared to begin with, sessions lofiwave started included; the owner still finds all of it.
   expect((await call("GET", "/ccx", key)).data.sharing).toBe("picked");
   expect(await find(key)).toEqual([]);
   expect((await call("GET", "/ccx/sessions", dana)).data.sessions).toEqual([]);
-  for (const target of [TERMINAL, DANA.slice(0, 4), join(sub, "agent-1.jsonl"), join(tmp, "home/.claude/projects/-work/sub.jsonl")]) expect(await showOf(target)).toBe(404);
+  for (const target of [TERMINAL, DANA.slice(0, 4), join(sub, "agent-1.jsonl"), join(tmp, "home/.claude/projects/-work/sub.jsonl"), piFile]) expect(await showOf(target)).toBe(404);
   expect(await find(token)).toEqual([TERMINAL, DANA, KEYED, TERMINAL]);
   expect((await call("GET", `/ccx/show?target=${TERMINAL}`, token)).status).toBe(200);
 
@@ -134,6 +139,7 @@ test("the team finds everything on a shared console, and only what was picked on
   expect((await call("GET", "/ccx/sessions", dana)).data.sessions.map((s: any) => s.session)).toEqual([TERMINAL]);
   expect(await showOf(TERMINAL.slice(0, 8))).toBe(200);
   expect(await showOf(join(sub, "agent-1.jsonl"))).toBe(200);
+  expect(await showOf(piFile)).toBe(200);
   expect(await showOf(DANA)).toBe(404);
   expect((await call("GET", "/ccx/search?q=x&user=dana", key)).data.results).toEqual([]);
   expect((await call("GET", "/ccx/search?q=x", {})).status).toBe(401);
