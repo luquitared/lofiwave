@@ -40,7 +40,7 @@ function highlightBlocks(el) {
 // ---------------------------------------------------------------- paths in Claude's text
 /** A whole string that is a path, with an optional :line or #L12. Groups: path, line, line. */
 const PATH_WHOLE = /^((?:~\/|\.{0,3}\/|…\/)?[\w@.+-]+(?:\/[\w@.+-]+)*)(?:#L(\d+)(?:-L?\d+)?|:(\d+)(?::\d+)?)?$/;
-const EXTS = "md|markdown|mdx|txt|ts|tsx|js|jsx|mjs|cjs|json|jsonc|jsonl|py|rb|go|rs|java|kt|swift|c|h|cc|cpp|hpp|cs|php|sh|bash|zsh|ya?ml|toml|ini|cfg|conf|css|scss|html|xml|svg|sql|lua|vue|svelte|env|lock|png|jpe?g|gif|webp";
+const EXTS = "md|markdown|mdx|txt|ts|tsx|js|jsx|mjs|cjs|json|jsonc|jsonl|py|rb|go|rs|java|kt|swift|c|h|cc|cpp|hpp|cs|php|sh|bash|zsh|ya?ml|toml|ini|cfg|conf|css|scss|html|xml|svg|sql|lua|vue|svelte|env|lock|png|jpe?g|gif|webp|avif|heic|pdf|csv|tsv|log|ipynb|docx|xlsx|pptx|mp4|mov|webm|mp3|wav|m4a|zip";
 /** Paths inside prose: anything with a slash, or a bare file name with a known extension. */
 const PATH_IN_TEXT = new RegExp(`(?<![\\w@.+/:~…-])((?:~/|\\.{0,3}/|…/)?(?:[\\w@.+-]+/)+[\\w@.+-]+|[\\w@+-][\\w@.+-]*\\.(?:${EXTS}))(?::(\\d+)(?::\\d+)?|#L(\\d+))?(?![\\w/])`, "g");
 /** Worth asking the server about: not a version number, a URL piece, or a lone word. */
@@ -144,6 +144,7 @@ class ChatView {
     this.scroller.append(this.top, this.list, this.pendingEl, this.state);
     this.composer = base.startsWith("/runs/") && !ended ? new Composer(this) : null;
     this.files = new FilesPanel(this);
+    this.stats = new Map();
     this.root.append(h("div", { class: "chat-body" },
       h("div", { class: "chat-col" }, h("div", { class: "chat-main" }, this.scroller, this.jump), this.todoEl, this.cardsEl, this.banner, this.composer?.el ?? ""),
       this.files.el), this.footer());
@@ -617,7 +618,10 @@ class ChatView {
         h("span", { class: "chev" }), ms > 0 ? `Worked for ${fmtDur(ms / 1000)}` : "Worked", h("span", { class: "muted" }, ` · ${summarize(work.filter((i) => WORK.has(i.kind)))}`),
         nFailed ? h("span", { class: "chat-badge bad" }, `${nFailed} failed`) : ""));
       if (open) el.append(h("div", { class: "chat-folded" }, ...this.renderBody(work, turnId, false, true)));
-      else for (const it of work) if (it.kind === "event" && (it.event === "error" || it.event === "compact")) el.append(this.renderEvent(it)); // failures and compactions stay visible
+      else for (const it of work) { // failures, compactions and files sent to the person stay visible
+        if (it.kind === "event" && (it.event === "error" || it.event === "compact")) el.append(this.renderEvent(it));
+        else if (it.kind === "files" && it.status === "completed") el.append(this.renderFiles(it));
+      }
     } else {
       el.append(...this.renderBody(work, turnId, live));
     }
@@ -742,6 +746,7 @@ class ChatView {
       if (it.kind === "assistant") { out.push(h("div", { class: `chat-assistant${it.streaming ? " streaming" : ""}` }, it.streaming ? markdown(it.text) : this.linkify(markdown(it.text)))); i++; continue; }
       if (it.kind === "plan") { out.push(this.renderPlan(it)); i++; continue; }
       if (it.kind === "event") { out.push(this.renderEvent(it)); i++; continue; }
+      if (it.kind === "files") { out.push(it.status === "completed" ? this.renderFiles(it) : this.renderRow(it, turnId)); i++; continue; }
       if (it.kind === "user") { out.push(this.renderUser(it)); i++; continue; }
       let j = i;
       while (j < items.length && WORK.has(items[j].kind)) j++;
@@ -838,6 +843,51 @@ class ChatView {
       this.linkify(markdown(it.markdown || "")));
   }
 
+  /**
+   * Files Claude sent the person (SendUserFile): its caption, and a card per file. Images, video and audio show in the
+   * card (unless Claude marked them as attachments); a click opens any of them in the files panel.
+   */
+  renderFiles(it) {
+    const agent = this.agent || "";
+    return h("div", { class: "chat-sent" },
+      it.caption ? h("div", { class: "chat-sent-caption" }, it.caption) : "",
+      h("div", { class: "chat-sent-files" }, ...it.files.map((f) => this.fileCard(f, it, agent))));
+  }
+
+  fileCard(f, it, agent) {
+    const name = f.path.split("/").pop(), type = viewOf(f.path);
+    const open = () => this.files.open({ path: f.path, agent });
+    const note = h("span", { class: "muted" }, [fileKind(f.path), f.size != null ? fmtBytes(f.size) : ""].filter(Boolean).join(" · "));
+    const card = h("div", { class: "chat-file" });
+    const bar = h("div", { class: "chat-file-bar" },
+      h("button", { class: "chat-file-open", title: `${f.path}: open it here`, onclick: open }, h("span", { class: "chat-file-ext", "aria-hidden": "true" }, extOf(f.path).slice(0, 5) || "file"), h("span", { class: "chat-file-name" }, h("b", {}, name), note)),
+      h("button", { class: "small", title: `save ${name}`, onclick: () => this.files.download(f.path, agent) }, "Download"));
+    const src = this.files.rawUrl(f.path, agent) + `&v=${it.completedAt || ""}`;
+    // What this browser can't show (HEIC outside Safari, say) leaves just the bar.
+    const drop = (e) => e.currentTarget.closest(".chat-file-media").remove();
+    let media = "";
+    if (it.display === "attach") { /* to save and open elsewhere */ }
+    else if (type === "image") media = h("button", { class: "chat-file-media", "aria-label": `open ${name}`, onclick: open }, h("img", { src, loading: "lazy", alt: name, onerror: drop }));
+    else if (type === "video") media = h("div", { class: "chat-file-media" }, h("video", { src, controls: "", playsinline: "", preload: "metadata", onerror: drop }));
+    else if (type === "audio") media = h("div", { class: "chat-file-media" }, h("audio", { src, controls: "", preload: "metadata", onerror: drop }));
+    card.append(media, bar);
+    // The card shows the file as it is on disk now, so say when that isn't what was sent.
+    this.statFile(f.path, agent, it.completedAt).then((s) => {
+      if (s.gone) { card.classList.add("gone"); card.querySelector(".chat-file-media")?.remove(); note.textContent = "no longer on this machine"; for (const b of card.querySelectorAll("button")) b.disabled = true; }
+      else if (s.mtime > (it.completedAt || Infinity) + 2000) note.textContent = [fileKind(f.path), fmtBytes(s.size), "changed since it was sent"].join(" · ");
+      else if (s.size != null && f.size == null) note.textContent = [fileKind(f.path), fmtBytes(s.size)].join(" · ");
+    });
+    return card;
+  }
+
+  /** Is a sent file still there, and since when? Asked once per send, so a redraw of the turn doesn't ask again. */
+  statFile(path, agent, at) {
+    const key = `${at}|${agent}|${path}`;
+    if (!this.stats.has(key)) this.stats.set(key, call("GET", `${this.base}/chat/file?${this.files.query(path, { stat: "1" }, agent, false)}`)
+      .catch((e) => { if (e.status === 404) return { gone: true }; this.stats.delete(key); return {}; }));
+    return this.stats.get(key);
+  }
+
   /** What a tool row says when folded: an icon, a label, and badges. */
   rowLabel(it) {
     switch (it.kind) {
@@ -849,6 +899,7 @@ class ChatView {
       case "thinking": return ["✻", it.durationMs ? `Thought for ${fmtDur(it.durationMs / 1000)}` : "Thought"];
       case "todo": return ["☐", it.steps.length === 1 ? it.steps[0].text : `Plan: ${it.steps.filter((s) => s.status === "completed").length}/${it.steps.length} done`];
       case "subagent": return ["⑂", `Agent: ${it.label}`];
+      case "files": return ["⇩", `${it.status === "running" ? "Sending" : "Send"} ${it.files.length === 1 ? it.files[0].path.split("/").pop() : plural(it.files.length, "file")}`];
       case "tool": return ["⚒", toolName(it.name)];
     }
     return ["·", it.kind];
@@ -896,6 +947,10 @@ class ChatView {
         if (it.kind === "read" && it.label) d.append(h("button", { class: "small chat-more", onclick: () => this.files.open({ path: it.label.replace(/ · \d+ lines$/, "") }) }, "Open the file"));
         if (it.images?.length) d.append(h("div", { class: "chat-images" }, ...it.images.map((im) => this.image(im))));
         if (it.detail !== undefined) d.append(this.output(it.detail, it));
+        break;
+      case "files":
+        if (it.error) d.append(h("pre", { class: "chat-out bad" }, it.error));
+        d.append(h("pre", { class: "chat-out" }, it.files.map((f) => f.path).join("\n") || "(no files)"));
         break;
       case "thinking": d.append(h("div", { class: "chat-thinking" }, it.text)); break;
       case "todo": d.append(this.todoList(it.steps)); break;
@@ -1002,8 +1057,41 @@ function diffView(hunks, bare = false, onLine = null) {
 }
 
 // ---------------------------------------------------------------- the files panel
-const isMarkdownPath = (p) => /\.(md|markdown|mdx)$/i.test(p);
-const isImagePath = (p) => /\.(png|jpe?g|gif|webp|svg)$/i.test(p);
+const extOf = (p) => (/\.([^./]+)$/.exec(p) || [])[1]?.toLowerCase() || "";
+/** How each type previews. Anything else shows as text, or as "nothing to show" when it's binary. */
+const VIEWS = {
+  markdown: "md markdown mdx", image: "png jpg jpeg gif webp svg avif bmp ico heic tif tiff", video: "mp4 m4v mov webm ogv", audio: "mp3 m4a aac wav ogg oga opus flac",
+  pdf: "pdf", html: "html htm", table: "csv tsv", notebook: "ipynb", doc: "docx pptx xlsx xlsm zip",
+};
+const VIEW_BY_EXT = new Map(Object.entries(VIEWS).flatMap(([v, exts]) => exts.split(" ").map((e) => [e, v])));
+const viewOf = (p) => VIEW_BY_EXT.get(extOf(p)) || "";
+/** Types with nothing to read as text: no "Current" tab. */
+const NO_TEXT = new Set(["image", "video", "audio", "pdf", "doc"]);
+const KINDS = { markdown: "Markdown", image: "Image", video: "Video", audio: "Audio", pdf: "PDF", html: "Web page", table: "Table", notebook: "Notebook" };
+const fileKind = (p) => KINDS[viewOf(p)] || { docx: "Word document", pptx: "Presentation", xlsx: "Spreadsheet", xlsm: "Spreadsheet", zip: "Zip archive" }[extOf(p)] || (extOf(p) ? `${extOf(p).toUpperCase()} file` : "File");
+/** Rows a table preview draws; the rest is in the download. */
+const TABLE_ROWS = 1000;
+function parseCsv(text, sep) {
+  const rows = []; let row = [], cell = "", quoted = false;
+  for (let i = 0; i < text.length && rows.length <= TABLE_ROWS; i++) {
+    const c = text[i];
+    if (quoted) { if (c !== '"') cell += c; else if (text[i + 1] === '"') { cell += '"'; i++; } else quoted = false; }
+    else if (c === '"' && !cell) quoted = true;
+    else if (c === sep) { row.push(cell); cell = ""; }
+    else if (c === "\n") { row.push(cell.replace(/\r$/, "")); rows.push(row); row = []; cell = ""; }
+    else cell += c;
+  }
+  if (cell || row.length) { row.push(cell); rows.push(row); }
+  return rows;
+}
+/** Rows as a table; `numbered`: with row numbers and the first row as its header. */
+function tableView(rows, numbered = true) {
+  const cols = rows.reduce((n, r) => Math.max(n, r.length), 0);
+  const line = (r, tag, n) => h("tr", {}, numbered ? h("th", { class: "n" }, n) : "", ...Array.from({ length: cols }, (_, i) => h(tag, { class: r[i] && !isNaN(r[i]) ? "num" : "" }, r[i] ?? "")));
+  const shown = rows.slice(0, TABLE_ROWS);
+  return h("div", { class: "chat-table" }, h("table", {}, numbered && shown.length ? h("thead", {}, line(shown[0], "th", "1")) : "", h("tbody", {}, ...shown.slice(numbered ? 1 : 0).map((r, i) => line(r, "td", String(i + 2))))));
+}
+const cutNote = (what) => h("div", { class: "chat-files-note muted" }, `Only the first ${what} is shown. Download the file for all of it.`);
 const LANGS = { ts: "typescript", tsx: "typescript", mts: "typescript", js: "javascript", jsx: "javascript", mjs: "javascript", cjs: "javascript", jsonc: "json", jsonl: "json", py: "python", rb: "ruby", rs: "rust", sh: "bash", zsh: "bash", yml: "yaml", md: "markdown", mdx: "markdown", html: "xml", svg: "xml", h: "c", cc: "cpp", hpp: "cpp", kt: "kotlin", toml: "ini", cfg: "ini", conf: "ini" };
 function langOf(p) {
   const base = p.split("/").pop();
@@ -1038,17 +1126,17 @@ class FilesPanel {
    * git: {prompt}: show what that turn changed in the file according to git instead (it has the commands' changes too).
    */
   open({ path, line = 0, edits = null, agent = "", tab = "", git = null }) {
-    this.path = path; this.line = line; this.agent = agent; this.git = git; this.gitDiff = null;
+    this.dropBlob(); this.path = path; this.line = line; this.agent = agent; this.sheet = 0; this.git = git; this.gitDiff = null;
     this.edits = edits || this.view.sorted().filter((i) => i.kind === "file_change" && i.path === path && i.status === "completed");
     this.file = null;
-    this.tab = tab === "diff" && (this.edits.length || git) ? "diff" : !line && (isMarkdownPath(path) || isImagePath(path)) ? "preview" : "current";
+    this.tab = tab === "diff" && (this.edits.length || git) ? "diff" : NO_TEXT.has(viewOf(path)) || (!line && viewOf(path)) ? "preview" : "current";
     this.isOpen = true; this.el.hidden = false;
     this.view.root.classList.add("files-open");
     this.render();
   }
 
   close() {
-    this.isOpen = false; this.el.hidden = true; this.el.replaceChildren();
+    this.dropBlob(); this.isOpen = false; this.el.hidden = true; this.el.replaceChildren();
     this.view.root.classList.remove("files-open");
   }
 
@@ -1059,7 +1147,7 @@ class FilesPanel {
 
   render() {
     const p = this.path, rel = this.view.rel(p);
-    const tabs = [this.git ? ["diff", "Turn diff"] : this.edits.length ? ["diff", this.edits.length > 1 ? `Diff (${this.edits.length} edits)` : "Diff"] : null, ["current", "Current"], isMarkdownPath(p) || isImagePath(p) ? ["preview", "Preview"] : null].filter(Boolean);
+    const tabs = [this.git ? ["diff", "Turn diff"] : this.edits.length ? ["diff", this.edits.length > 1 ? `Diff (${this.edits.length} edits)` : "Diff"] : null, NO_TEXT.has(viewOf(p)) ? null : ["current", "Current"], viewOf(p) ? ["preview", "Preview"] : null].filter(Boolean);
     this.body = h("div", { class: "chat-files-body" });
     this.el.replaceChildren(
       h("div", { class: "chat-files-head" },
@@ -1109,22 +1197,26 @@ class FilesPanel {
     });
   }
 
-  download(p) {
-    const q = new URLSearchParams({ path: p, download: "1" }); if (token) q.set("token", token);
-    h("a", { href: `/api${this.view.base}/chat/file?${q}`, download: p.split("/").pop() }).click();
+  /** `agent`: the subagent whose conversation the file is from, if any (it may be allowed only because it sent it). */
+  query(p, more, agent = this.agent, withToken = true) {
+    const q = new URLSearchParams({ path: p, ...more }); if (agent) q.set("agent", agent); if (withToken && token) q.set("token", token);
+    return q;
   }
 
-  rawUrl(p) {
-    const q = new URLSearchParams({ path: p, raw: "1" }); if (token) q.set("token", token);
-    return `/api${this.view.base}/chat/file?${q}`;
+  download(p, agent) {
+    h("a", { href: `/api${this.view.base}/chat/file?${this.query(p, { download: "1" }, agent)}`, download: p.split("/").pop() }).click();
   }
+
+  rawUrl(p, agent) { return `/api${this.view.base}/chat/file?${this.query(p, { raw: "1" }, agent)}`; }
+
+  dropBlob() { if (this.blob) URL.revokeObjectURL(this.blob); this.blob = null; }
 
   async renderFile() {
     const body = this.body, p = this.path;
     if (!this.file) {
       body.append(h("div", { class: "chat-files-note muted" }, "loading…"));
       let f;
-      try { f = await call("GET", `${this.view.base}/chat/file?path=${encodeURIComponent(p)}`); }
+      try { f = await call("GET", `${this.view.base}/chat/file?${this.query(p, {}, this.agent, false)}`); }
       catch (e) { f = { error: e.message }; }
       if (this.path === p) this.file = f;
       if (this.body !== body) return; // redrawn, or another file opened, while this loaded
@@ -1132,9 +1224,76 @@ class FilesPanel {
     }
     const f = this.file;
     if (f.error) return body.append(h("div", { class: "chat-files-note bad" }, f.error));
-    if (f.image) return body.append(h("div", { class: "chat-files-img" }, h("img", { src: `${this.rawUrl(p)}&v=${f.mtime}`, alt: p })));
-    if (f.binary) return body.append(h("div", { class: "chat-files-note muted" }, `A binary file (${fmtBytes(f.size)}): nothing to show.`));
-    body.append(this.tab === "preview" ? this.preview(f.text) : this.code(f.text));
+    const type = viewOf(p), src = `${this.rawUrl(p)}&v=${f.mtime}`;
+    const cant = () => body.replaceChildren(h("div", { class: "chat-files-note muted" }, `This browser can't show this file (${fmtBytes(f.size)}). Download it to open it.`));
+    if (f.image) return body.append(h("div", { class: "chat-files-img" }, h("img", { src, alt: p, onerror: cant })));
+    if (type === "video" || type === "audio") return body.append(h(type, { class: "chat-files-media", src, controls: "", playsinline: "", onerror: cant }));
+    if (type === "pdf") return this.pdf(src, body);
+    if (f.doc) return body.append(...this.doc(f.doc));
+    if (f.binary) return body.append(h("div", { class: "chat-files-note muted" }, `A binary file (${fmtBytes(f.size)}): nothing to show. Download it to open it.`));
+    if (f.truncated) body.append(cutNote("1 MB"));
+    if (this.tab !== "preview") return body.append(this.code(f.text));
+    if (type === "html") return body.append(this.page(f.text));
+    if (type === "table") { const rows = parseCsv(f.text, extOf(p) === "tsv" ? "\t" : ","); return body.append(rows.length > TABLE_ROWS ? cutNote(`${TABLE_ROWS} rows`) : "", tableView(rows)); }
+    if (type === "notebook") return body.append(...this.notebook(f.text));
+    body.append(this.preview(f.text));
+  }
+
+  /** The browser's PDF viewer, on a copy: the console can't be framed, its own files included. */
+  async pdf(src, body) {
+    const note = h("div", { class: "chat-files-note muted" }, "loading…");
+    body.append(note);
+    try {
+      const res = await fetch(src);
+      if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+      const blob = new Blob([await res.arrayBuffer()], { type: "application/pdf" });
+      if (this.body !== body) return;
+      this.dropBlob(); this.blob = URL.createObjectURL(blob);
+    } catch (e) { note.textContent = `couldn't load the PDF: ${e.message}`; return; }
+    const tab = h("a", { href: this.blob, target: "_blank", rel: "noopener" }, "Open in a new tab");
+    // Phones have no viewer inside a page (or show only the first page).
+    if (navigator.pdfViewerEnabled === false || matchMedia("(pointer: coarse)").matches) return note.replaceChildren(tab);
+    note.replaceWith(h("iframe", { class: "chat-files-frame", src: this.blob, title: this.path }));
+  }
+
+  /**
+   * An HTML file as a page. The sandbox gives it an origin of its own, so its scripts run but can't read the console or
+   * call its API as the person. Files next to it (a stylesheet, an image) don't load.
+   */
+  page(text) { return h("iframe", { class: "chat-files-frame page", sandbox: "allow-scripts allow-popups allow-forms", referrerpolicy: "no-referrer", srcdoc: text, title: this.path }); }
+
+  /** What the server read out of an office file or a zip (src/chat/office.ts). */
+  doc(d) {
+    if (d.kind === "zip") return [h("div", { class: "chat-files-note muted" }, `${plural(d.total, "entry", "entries")}${d.total > d.entries.length ? `, the first ${d.entries.length} shown` : ""}`), tableView(d.entries.map((e) => [e.name, e.name.endsWith("/") ? "" : fmtBytes(e.size)]), false)];
+    if (d.kind === "sheets") {
+      const s = d.sheets[this.sheet] || d.sheets[0];
+      if (!s) return [h("div", { class: "chat-files-note muted" }, "An empty workbook.")];
+      return [d.sheets.length > 1 ? h("div", { class: "seg chat-sheets" }, ...d.sheets.map((x, i) => h("button", { class: x === s ? "on" : "", "aria-pressed": String(x === s), onclick: () => { this.sheet = i; this.render(); } }, x.name))) : "",
+        s.truncated ? cutNote("part of this sheet") : "", s.rows.length ? tableView(s.rows) : h("div", { class: "chat-files-note muted" }, "An empty sheet.")];
+    }
+    return [h("div", { class: "chat-files-note muted" }, `The text only${d.truncated ? ", and not all of it" : ""}: download the file for its layout and pictures.`),
+      h("div", { class: "md chat-files-md" }, ...d.blocks.map((b) => b.t === "table" ? tableView(b.rows, false) : h(b.t === "h" ? `h${Math.min(b.level || 2, 6)}` : "p", { class: b.t === "li" ? "chat-doc-li" : "" }, b.text)))];
+  }
+
+  /** A Jupyter notebook: its markdown, code, and the outputs that are text or pictures. */
+  notebook(text) {
+    let nb; try { nb = JSON.parse(text); } catch { return [this.code(text)]; }
+    const str = (v) => Array.isArray(v) ? v.join("") : typeof v === "string" ? v : "";
+    const lang = nb.metadata?.kernelspec?.language || nb.metadata?.language_info?.name || "python";
+    const pre = (t, cls = "chat-out") => h("pre", { class: cls }, t.replace(/\x1b\[[0-9;]*m/g, ""));
+    return (Array.isArray(nb.cells) ? nb.cells : []).map((c) => {
+      const src = str(c.source);
+      if (c.cell_type === "markdown") return this.preview(src);
+      const code = h("code", { class: `language-${lang}` }, src), box = h("div", { class: "chat-nb md" }, h("pre", {}, code));
+      highlightBlocks(box);
+      for (const o of c.outputs || []) {
+        const d = o.data || {}, img = ["image/png", "image/jpeg"].find((t) => d[t]);
+        if (img) box.append(h("div", { class: "chat-files-img" }, h("img", { src: `data:${img};base64,${str(d[img]).replace(/\s/g, "")}`, alt: "output" })));
+        else if (o.output_type === "error") box.append(pre(str((o.traceback || []).join("\n")) || `${o.ename}: ${o.evalue}`, "chat-out bad"));
+        else { const t = str(o.text) || str(d["text/plain"]); if (t) box.append(pre(t)); }
+      }
+      return box;
+    });
   }
 
   /** The file with line numbers, highlighted (up to a size), the chosen line marked and scrolled to. */
@@ -1174,7 +1333,7 @@ class FilesPanel {
       if (external(href)) continue;
       a.removeAttribute("target");
       let m; try { m = /^([^#?]*)(?:#L(\d+))?/.exec(decodeURI(href)); } catch { m = null; }
-      a.addEventListener("click", (e) => { e.preventDefault(); if (m?.[1]) this.open({ path: resolvePath(dir, m[1]), line: Number(m[2]) || 0 }); });
+      a.addEventListener("click", (e) => { e.preventDefault(); if (m?.[1]) this.open({ path: resolvePath(dir, m[1]), line: Number(m[2]) || 0, agent: this.agent }); });
     }
     return el;
   }

@@ -5,6 +5,15 @@ Open work, newest first within each status. One heading per issue; close it by m
 
 ## Open
 
+### #14 Files Claude sends: what's left
+*Opened 2026-12-26 · after `SendUserFile` cards in the chat view*
+
+- [ ] Keep a copy of what was sent. The card reads the file from disk, so a later edit changes it and a cleaned-up
+      `/tmp` loses it (the card says so in both cases).
+- [ ] An HTML file's own stylesheets, scripts and images next to it don't load in the preview.
+- [ ] `status: "proactive"` should reach someone who is away; needs push notifications, which lofiwave does not have yet.
+- [ ] Old Office formats (doc, xls, ppt), OpenDocument, tar and fonts are download only.
+
 ### #11 Keys: what's left
 *Opened 2026-11-24 · after the Keys tab and `lw keys` (#10 is Autopilot's, in its PR)*
 
