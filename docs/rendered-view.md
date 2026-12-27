@@ -230,6 +230,14 @@ once had `content-visibility: auto` as well; it made the chat jump while scrolli
   - The path must resolve inside the run's cwd or `$HOME`. Use `realpath` so symlinks can't escape.
 - **Tabs:** *Diff* (this edit's hunks), *Current* (highlighted, scrolled to the line), and **Preview** for `.md`
   (rendered markdown) and images. claude-code-viewer has no markdown preview, so that is ours to add.
+- **Files Claude sends** (`SendUserFile`, 2026-12-26): a `files` item, shown as a caption and a card per file, never
+  folded away with the turn's work. Images, video and audio play in the card unless Claude said `display: "attach"`; a
+  click opens any of them in the panel. The transcript has only paths, so a card shows the file as it is on disk now
+  and says when that changed or is gone. These exact paths are served even outside the cwd and `$HOME` (Claude's
+  scratchpad is under `/tmp`), unless a symlink has taken the file's place.
+- **Previews:** PDFs in the browser's viewer (a blob copy, since the console can't be framed), HTML in a sandboxed
+  iframe with an origin of its own, CSV as a table, notebooks, and the text of docx, pptx, xlsx and zip listings
+  (`src/chat/office.ts`). Everything else shows as text, or offers the download.
 - **Later:** a per-turn "what changed" view from git, with T3's hidden-ref checkpoints (`refs/lofiwave/…`) so
   nothing touches the user's branch.
 

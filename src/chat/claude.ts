@@ -14,6 +14,9 @@ export type Omitted<T> = T | { omitted: true; bytes: number; preview: string; bl
 export type ImageRef = { blob: string; mediaType: string };
 export type Hunk = { oldStart: number; oldLines: number; newStart: number; newLines: number; lines: string[] };
 
+/** `path` is absolute once the tool has answered; before that it's as Claude wrote it. */
+export type SentFile = { path: string; size?: number };
+
 export type Item = {
   id: string; turnId: string; ordinal: number; parentId?: string;
   status: "pending" | "running" | "waiting" | "completed" | "failed" | "interrupted";
@@ -30,6 +33,7 @@ export type Item = {
   | { kind: "todo"; steps: { text: string; status: string }[] }
   | { kind: "plan"; markdown: string; decision?: "approved" | "rejected" }
   | { kind: "subagent"; label: string; childTurnId: string; agentType?: string; prompt?: Omitted<string>; result?: Omitted<string> }
+  | { kind: "files"; files: SentFile[]; caption: string; display?: "render" | "attach" } // SendUserFile: files Claude hands to the person
   | { kind: "tool"; name: string; input: unknown; output?: Omitted<unknown>; images?: ImageRef[] }
   | { kind: "event"; event: "compact" | "clear" | "interrupt" | "error" | "info" | "raw"; text: string; detail?: Omitted<string> }
 );
@@ -110,6 +114,7 @@ function compactTur(t: any, uuid: string, i: number): any {
       ? [{ oldStart: 0, oldLines: 0, newStart: 1, newLines: lines.length, lines: lines.map((l: string) => "+" + l) }]
       : { omitted: true, bytes: t.content.length, preview: "", blob: blobRef(uuid, "tur", "create") };
   }
+  if (Array.isArray(t.attachments)) out.sent = t.attachments.filter((a: any) => typeof a?.path === "string").map((a: any) => ({ path: a.path, ...(typeof a.size === "number" ? { size: a.size } : {}) }));
   if (t.file && typeof t.file === "object") out.file = { filePath: t.file.filePath, numLines: t.file.numLines, startLine: t.file.startLine, totalLines: t.file.totalLines };
   if (typeof t.content === "string" && t.type !== "create" && !("structuredPatch" in t)) out.content = omit(t.content, uuid, "tur", "content");
   return out;
@@ -279,6 +284,10 @@ function toolItem(b: { id: string; name: string; input: any }): any {
   if (name === "TaskUpdate") return { kind: "todo", steps: [{ text: inp.subject ?? `task ${inp.taskId ?? ""}`, status: inp.status ?? "" }] };
   if (name === "Task" || name === "Agent") return { kind: "subagent", label: inp.description || "Subagent", childTurnId: "", agentType: inp.subagent_type ?? "", prompt: inp.prompt ?? "" };
   if (name === "ExitPlanMode") return { kind: "plan", markdown: inp.plan ?? "" };
+  if (name === "SendUserFile") return {
+    kind: "files", files: (Array.isArray(inp.files) ? inp.files : [inp.files]).filter((f: any) => typeof f === "string" && f).map((path: string) => ({ path })),
+    caption: typeof inp.caption === "string" ? inp.caption : "", ...(inp.display === "render" || inp.display === "attach" ? { display: inp.display } : {}),
+  };
   return { kind: "tool", name, input: inp };
 }
 
@@ -326,6 +335,10 @@ function applyResult(item: any, r: ToolResult) {
       if (r.isError) item.status = "completed";
       break;
     case "todo":
+      break;
+    case "files":
+      if (t.sent?.length) item.files = t.sent;
+      if (r.isError) item.error = text.slice(0, 2000);
       break;
     default:
       item.output = r.text;
