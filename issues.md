@@ -5,6 +5,26 @@ Open work, newest first within each status. One heading per issue; close it by m
 
 ## Open
 
+### #12 Integrations: agents use a person's apps through a proxied Composio CLI
+*Opened 2026-12-20 · design and prototype in `docs/integrations.md`, `scripts/composio-proxy-prototype.ts`*
+
+Agents run the stock `composio` CLI with a per-run token, and lofiwave's `/composio/*` proxy decides who they are and
+what they may do. The request flow is proven. Next steps are in the doc under **Where we left off**:
+
+- [ ] Prove the proxy can forward with a developer-project key (`x-api-key`) and a real `user_id` per person.
+- [ ] Trace `composio link` and pin the CLI version (traced on 0.6.2).
+- [ ] Build `/composio/*` in the server on per-run tokens, set the env per run, delete sessions at run end.
+- [ ] Integrations page: connect, per-toolkit Off / Read-only / Full, "ask me first", share with team, audit list.
+
+Not a priority as of 2026-12-26: pick it up when more people or agents share a machine. To cover then:
+
+- [ ] Access profiles: choose what an agent can reach when starting it (for example only ads, or everything), on top
+      of run configs. This is for focus and efficiency as well as security.
+- [ ] The proxy only covers Composio. An agent can still reach other things on the machine: `lw keys`, files, past
+      conversations, saved browser logins. A profile should cover those too.
+- [ ] Agents run as the same Unix user as the server, so one that tries can find the real Composio login. A firm
+      limit needs the server under its own user, or separate machines.
+
 ### #11 Keys: what's left
 *Opened 2026-11-24 · after the Keys tab and `lw keys` (#10 is Autopilot's, in its PR)*
 
